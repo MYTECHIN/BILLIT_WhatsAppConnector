@@ -23,7 +23,19 @@ namespace BILLIT.WhatsAppConnector
 
         // Local Printing & Server Settings
         public string? SumatraPdfPath { get; set; }
+        public string? NodeExecutablePath { get; set; }
         public int Port { get; set; } = 5050;
+
+        /// <summary>
+        /// When true, skips TLS certificate validation for the Cloud Hub connection.
+        /// SAFETY: this is only ever honored when HubUrl points at localhost/127.0.0.1 (see
+        /// CloudHubRelay.BuildHttpMessageHandler). It exists to unblock local development against
+        /// an untrusted ASP.NET Core dev certificate when the connector runs as LocalSystem (which does
+        /// not trust the interactive user's per-user dev cert store). It is never honored for a
+        /// non-loopback HubUrl, so it cannot silently weaken a production connection.
+        /// Default: false. Never set this to true for a production/hosted HubUrl.
+        /// </summary>
+        public bool AllowInvalidHubCertificate { get; set; } = false;
 
         public static string ConfigFilePath => AppPaths.ConfigFilePath;
 
@@ -62,7 +74,9 @@ namespace BILLIT.WhatsAppConnector
                 var json = File.ReadAllText(ConfigFilePath);
                 var config = JsonSerializer.Deserialize<ConnectorConfig>(json, new JsonSerializerOptions
                 {
-                    PropertyNameCaseInsensitive = true
+                    PropertyNameCaseInsensitive = true,
+                    ReadCommentHandling = JsonCommentHandling.Skip,
+                    AllowTrailingCommas = true
                 });
 
                 return config ?? new ConnectorConfig { Mode = WhatsAppMode.Disabled };

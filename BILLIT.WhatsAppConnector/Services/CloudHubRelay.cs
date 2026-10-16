@@ -1,3 +1,6 @@
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using Microsoft.AspNetCore.SignalR.Client;
 using BILLIT.WhatsAppConnector.Services.WhatsApp;
 
@@ -80,17 +83,22 @@ namespace BILLIT.WhatsAppConnector.Services
                     .WithUrl(_config.HubUrl, options =>
                     {
                         options.AccessTokenProvider = () => Task.FromResult<string?>(_config.ConnectorToken);
-#if DEBUG
                         options.HttpMessageHandlerFactory = handler =>
                         {
-                            if (handler is HttpClientHandler clientHandler)
+                            if (handler is HttpClientHandler clientHandler && ShouldBypassCertificateValidation())
                             {
+                                _logger.LogWarning(
+                                    "⚠ TLS certificate validation is DISABLED for this connection because " +
+                                    "AllowInvalidHubCertificate=true and HubUrl targets a loopback address ({Url}). " +
+                                    "This is only intended for local development against an untrusted ASP.NET Core " +
+                                    "dev certificate. It has no effect on non-loopback HubUrls and must never be " +
+                                    "enabled for a production/hosted connector.",
+                                    _config.HubUrl);
                                 clientHandler.ServerCertificateCustomValidationCallback =
                                     HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
                             }
                             return handler;
                         };
-#endif
                     })
                     .WithAutomaticReconnect(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1) })
                     .Build();
@@ -418,6 +426,20 @@ namespace BILLIT.WhatsAppConnector.Services
             await OnWhatsAppStatusChangedAsync(status);
         }
 
+        /// <summary>
+        /// SAFETY GUARD: AllowInvalidHubCertificate only ever takes effect for a loopback HubUrl
+        /// (localhost/127.0.0.1/::1). A misconfigured production install pointing at a real hosted
+        /// domain will always get full certificate validation, regardless of this setting.
+        /// </summary>
+        private bool ShouldBypassCertificateValidation()
+        {
+            if (!_config.AllowInvalidHubCertificate) return false;
+
+            if (!Uri.TryCreate(_config.HubUrl, UriKind.Absolute, out var uri)) return false;
+
+            return uri.IsLoopback; // true for localhost, 127.0.0.1, ::1 — never for a real domain
+        }
+
         private async Task ConnectWithRetryAsync(CancellationToken ct)
         {
             int attempts = 0;
@@ -433,10 +455,57 @@ namespace BILLIT.WhatsAppConnector.Services
                 {
                     attempts++;
                     var delay = Math.Min(60, (int)Math.Pow(2, Math.Min(attempts, 6)));
-                    _logger.LogWarning("Connecting to cloud hub failed ({Attempt}): {Msg}. Retrying in {Delay}s.", attempts, ex.Message, delay);
+                    var (category, detail) = ClassifyConnectionFailure(ex);
+                    _logger.LogWarning(
+                        "Connecting to cloud hub failed ({Attempt}) [{Category}]: {Detail}. Retrying in {Delay}s.",
+                        attempts, category, detail, delay);
                     await Task.Delay(TimeSpan.FromSeconds(delay), ct);
                 }
             }
+        }
+
+        /// <summary>
+        /// Walks the full exception chain to identify WHY the connection failed, instead of the
+        /// generic top-level "The SSL connection could not be established" message .NET reports.
+        /// This is the difference between a certificate-trust problem (fix: trust the cert on this
+        /// machine, or set AllowInvalidHubCertificate for a loopback dev hub), an auth problem (fix:
+        /// re-pair to get a fresh ConnectorToken), and the backend simply being offline (fix: nothing
+        /// — this is expected and will recover automatically).
+        /// </summary>
+        private static (string Category, string Detail) ClassifyConnectionFailure(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+            {
+                switch (e)
+                {
+                    case AuthenticationException authEx:
+                        return ("TLS/Certificate",
+                            $"{authEx.Message} — the machine account running this process does not trust the " +
+                            "server's TLS certificate. If HubUrl is a local dev cert, install it into the " +
+                            "LOCAL MACHINE Trusted Root store (not just the current user's store), since a " +
+                            "Windows Service does not use the interactive user's certificate trust. " +
+                            "Alternatively, for a loopback HubUrl only, set AllowInvalidHubCertificate=true " +
+                            "in connector.config.json.");
+                    case SocketException sockEx when sockEx.SocketErrorCode == SocketError.ConnectionRefused:
+                        return ("Network", $"{sockEx.Message} — nothing is listening on that host/port. Is the hosted backend running?");
+                    case SocketException sockEx:
+                        return ("Network", sockEx.Message);
+                    case HttpRequestException httpEx when e.InnerException is AuthenticationException:
+                        return ("TLS/Certificate", httpEx.Message);
+                    case HttpRequestException httpEx:
+                        return ("HTTP", httpEx.Message);
+                }
+            }
+
+            // Fall back to the outermost message but include the full chain so nothing is hidden.
+            var chain = string.Join(" -> ", EnumerateChain(ex).Select(e => e.GetType().Name + ": " + e.Message));
+            return ("Unclassified", chain);
+        }
+
+        private static IEnumerable<Exception> EnumerateChain(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+                yield return e;
         }
 
         public override async Task StopAsync(CancellationToken cancellationToken)

@@ -1,5 +1,56 @@
 const fs = require('fs');
 const readline = require('readline');
+
+// ---------------------------------------------------------------------------
+// STDOUT PROTOCOL GUARD — must run BEFORE requiring baileys/libsignal.
+//
+// The C# host treats every line on this process's stdout as one JSON protocol
+// message (see sendJson() below). Some dependencies pulled in by
+// @whiskeysockets/baileys — notably libsignal-node's session_record.js, which
+// calls console.info("Opening session:", session) / console.info("Closing
+// session:", session) / console.warn(...) directly — bypass the pino logger
+// entirely and write raw, multi-line util.inspect() dumps straight to
+// stdout. That corrupts the protocol stream and spams
+// System.Text.Json.JsonReaderException on the C# side for every line of the
+// dump (buffers, key material metadata, etc.).
+//
+// Fix: only console.log(<single-line JSON that looks like {"event":...}>) is
+// allowed to reach real stdout. Anything else — including any future
+// dependency that decides to log this way — is redirected to stderr, where
+// the C# host already just logs it as a diagnostic line and never parses it.
+// ---------------------------------------------------------------------------
+const realStdoutWrite = process.stdout.write.bind(process.stdout);
+
+function looksLikeProtocolJson(args) {
+    if (args.length !== 1 || typeof args[0] !== 'string') return false;
+    const s = args[0].trim();
+    return s.length > 1 && s[0] === '{' && s[s.length - 1] === '}';
+}
+
+function guardConsoleMethod(methodName) {
+    const original = console[methodName];
+    console[methodName] = (...args) => {
+        if (looksLikeProtocolJson(args)) {
+            realStdoutWrite(args[0] + '\n');
+        } else {
+            // Redirect anything that isn't our own protocol JSON to stderr so it
+            // never reaches the C# JSON parser, but is still visible for debugging.
+            process.stderr.write(`[bridge:${methodName}] ` + args.map(a =>
+                typeof a === 'string' ? a : require('util').inspect(a, { depth: 3 })
+            ).join(' ') + '\n');
+        }
+    };
+    return original;
+}
+
+// console.log is our own sendJson() channel; console.info/warn are the ones
+// observed leaking raw objects from libsignal-node. Guard all three the same
+// way so any of them is safe regardless of which one a dependency uses.
+guardConsoleMethod('log');
+guardConsoleMethod('info');
+guardConsoleMethod('warn');
+// console.error already goes to stderr by default in Node — left untouched.
+
 const { makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 
@@ -69,7 +120,7 @@ async function startSession() {
             if (connection === 'close') {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 sendJson({ event: 'error', message: `Baileys connection closed. Reason: ${lastDisconnect?.error?.message} (Status Code: ${statusCode})` });
-                
+
                 const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
                 if (shouldReconnect) {
                     reconnectAttempts++;
@@ -101,7 +152,7 @@ async function sendText(messageLogId, to, message) {
         sendJson({ event: 'send-result', messageLogId, success: false, error: 'Socket not initialized' });
         return;
     }
-    
+
     // Ensure `to` is in correct jid format (e.g. 9198989898@s.whatsapp.net)
     const jid = to.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
 
@@ -120,14 +171,14 @@ async function sendDocument(messageLogId, to, caption, fileBase64, fileName) {
     }
 
     const jid = to.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
-    
+
     try {
         const buffer = Buffer.from(fileBase64, 'base64');
-        const msg = await sock.sendMessage(jid, { 
-            document: buffer, 
-            mimetype: 'application/pdf', 
+        const msg = await sock.sendMessage(jid, {
+            document: buffer,
+            mimetype: 'application/pdf',
             fileName: fileName,
-            caption: caption 
+            caption: caption
         });
         sendJson({ event: 'send-result', messageLogId, success: true, messageId: msg.key.id });
     } catch (err) {
@@ -144,7 +195,7 @@ const rl = readline.createInterface({
 
 rl.on('line', async (line) => {
     if (!line || line.trim() === '') return;
-    
+
     try {
         const payload = JSON.parse(line);
         switch (payload.cmd) {

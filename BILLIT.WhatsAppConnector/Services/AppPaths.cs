@@ -93,8 +93,14 @@ namespace BILLIT.WhatsAppConnector.Services
             return "SumatraPDF.exe"; // Fallback to PATH
         }
 
-        public static string ResolveNodeExecutablePath()
+        public static string ResolveNodeExecutablePath(string? configuredPath = null)
         {
+            // Explicit configuration always wins — required for shop PCs where Node.js isn't
+            // installed at one of the hardcoded fallback locations below, and for Windows Service
+            // execution where PATH may differ from the interactive user's PATH.
+            if (!string.IsNullOrWhiteSpace(configuredPath) && File.Exists(configuredPath))
+                return configuredPath;
+
             var searchList = new[]
             {
                 Path.Combine(AppContext.BaseDirectory, "tools", "node", "node.exe"),

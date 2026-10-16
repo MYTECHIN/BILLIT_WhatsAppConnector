@@ -9,6 +9,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
         private readonly ILogger<BaileysBridgeWhatsAppService> _logger;
         private readonly string _sessionDir;
         private readonly string _bridgeExecutablePath;
+        private readonly ConnectorConfig _connectorConfig;
         private Process? _bridgeProcess;
         private readonly SemaphoreSlim _processLock = new(1, 1);
 
@@ -26,11 +27,12 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
 
         public event Func<WhatsAppStatus, Task>? StatusChanged;
 
-        public BaileysBridgeWhatsAppService(ILogger<BaileysBridgeWhatsAppService> logger, IConfiguration config)
+        public BaileysBridgeWhatsAppService(ILogger<BaileysBridgeWhatsAppService> logger, IConfiguration config, ConnectorConfig connectorConfig)
         {
             _logger = logger;
             _sessionDir = AppPaths.SessionDirectory;
             _bridgeExecutablePath = AppPaths.ResolveBridgeScriptPath(config["Connector:BridgeScriptPath"]);
+            _connectorConfig = connectorConfig;
         }
 
         public Task<WhatsAppStatus> GetStatusAsync()
@@ -72,8 +74,16 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
                     return;
                 }
 
-                var nodeExecutable = AppPaths.ResolveNodeExecutablePath();
+                var nodeExecutable = AppPaths.ResolveNodeExecutablePath(_connectorConfig.NodeExecutablePath);
                 _logger.LogInformation("Launching Baileys bridge using Node: '{Node}'", nodeExecutable);
+
+                if (!File.Exists(nodeExecutable) && !nodeExecutable.Equals("node", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogWarning(
+                        "Resolved Node path '{Node}' does not exist on disk. If this station's Node.js install " +
+                        "is not at a default location, set \"NodeExecutablePath\" explicitly in connector.config.json.",
+                        nodeExecutable);
+                }
 
                 _bridgeProcess = new Process
                 {
@@ -256,6 +266,21 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
         private async Task OnBridgeMessageAsync(string? line)
         {
             if (string.IsNullOrWhiteSpace(line)) return;
+
+            // Defense in depth: our bridge script's own protocol output is always a single-line,
+            // brace-balanced JSON object written via sendJson(). Some Baileys/libsignal
+            // dependencies call console.info/console.warn directly (bypassing our injected pino
+            // logger) and dump multi-line debug objects straight to stdout — e.g. libsignal-node's
+            // session_record.js logging "Opening session:"/"Closing session:" with the raw session
+            // object. The bridge script filters that at the source now, but we still guard here so
+            // a stray line from any future dependency can never spam warnings or get treated as a
+            // dropped protocol message. A real event line always starts with '{' and ends with '}'.
+            var trimmed = line.Trim();
+            if (trimmed.Length < 2 || trimmed[0] != '{' || trimmed[^1] != '}')
+            {
+                _logger.LogDebug("Ignoring non-protocol bridge stdout line: {Line}", trimmed);
+                return;
+            }
 
             try
             {
