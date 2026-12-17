@@ -183,6 +183,34 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             }
         }
 
+        public async Task LogoutAsync()
+        {
+            await _processLock.WaitAsync();
+            try
+            {
+                _logger.LogInformation("Unlinking WhatsApp session and resetting credentials...");
+                if (_bridgeProcess is { HasExited: false })
+                {
+                    try { await SendToBridgeAsync(new { cmd = "logout" }); } catch { }
+                    await Task.Delay(1000);
+                }
+
+                ClearSessionFiles();
+                State = "Disconnected";
+                ConnectedNumber = null;
+                QrCodeBase64 = null;
+                ErrorMessage = "WhatsApp unlinked. Launching fresh session for new pairing...";
+                await NotifyStatusChangedAsync();
+            }
+            finally
+            {
+                _processLock.Release();
+            }
+
+            // Immediately launch fresh bridge to display new QR code
+            await StartAsync();
+        }
+
         public async Task<(bool Success, string? MessageId, string? Error)> SendTextAsync(long messageLogId, string to, string message)
         {
             if (State != "Connected" || _bridgeProcess is not { HasExited: false })
@@ -307,19 +335,24 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
                         break;
 
                     case "disconnected":
-                        State = "Disconnected";
-                        var reason = doc.RootElement.TryGetProperty("reason", out var r) ? r.GetString() : null;
+                        // Connection was interrupted (network hiccup, restartRequired 515, etc.).
+                        // Bridge will auto-reconnect using existing session credentials!
+                        State = "Reconnecting";
+                        var reason = doc.RootElement.TryGetProperty("reason", out var r) ? r.GetString() : "Reconnecting...";
                         ErrorMessage = reason;
                         await NotifyStatusChangedAsync();
                         break;
 
+                    case "logged_out":
                     case "expired":
-                        State = "Expired";
+                        // True logout: user unlinked WhatsApp from their phone or clicked Logout
+                        _logger.LogWarning("WhatsApp session was unlinked from phone.");
+                        State = "Disconnected";
                         QrCodeBase64 = null;
                         ConnectedNumber = null;
-                        ClearExpiredSessionFiles();
+                        ErrorMessage = "WhatsApp session unlinked. Scan new QR code to pair.";
+                        ClearSessionFiles();
                         await NotifyStatusChangedAsync();
-                        HandleAutoRestart();
                         break;
 
                     case "send-result":
@@ -350,13 +383,13 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             }
         }
 
-        private void ClearExpiredSessionFiles()
+        private void ClearSessionFiles()
         {
             try
             {
                 if (Directory.Exists(_sessionDir))
                 {
-                    _logger.LogInformation("Clearing expired Baileys session files from '{Dir}'...", _sessionDir);
+                    _logger.LogInformation("Clearing Baileys session files from '{Dir}'...", _sessionDir);
                     foreach (var file in Directory.GetFiles(_sessionDir))
                     {
                         try { File.Delete(file); } catch { }
@@ -365,7 +398,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not clear expired session files");
+                _logger.LogWarning(ex, "Could not clear session files");
             }
         }
 

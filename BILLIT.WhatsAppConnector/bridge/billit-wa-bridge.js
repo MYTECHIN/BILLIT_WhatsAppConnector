@@ -51,7 +51,15 @@ guardConsoleMethod('info');
 guardConsoleMethod('warn');
 // console.error already goes to stderr by default in Node — left untouched.
 
-const { makeWASocket, useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const path = require('path');
+const {
+    makeWASocket,
+    useMultiFileAuthState,
+    DisconnectReason,
+    Browsers,
+    fetchLatestBaileysVersion,
+    makeCacheableSignalKeyStore
+} = require('@whiskeysockets/baileys');
 const pino = require('pino');
 
 // Parse --session-dir argument
@@ -62,16 +70,28 @@ if (sessionDirArg) {
     sessionDir = sessionDirArg.slice('--session-dir='.length).replace(/^"|"$/g, '');
 }
 
-let sock;
+let sock = null;
 let isStarted = false;
 let reconnectAttempts = 0;
 
-// We use pino logger but set level to silent so it doesn't corrupt stdout JSON
+// Pino logger set to silent so stdout remains clean JSON
 const logger = pino({ level: 'silent' });
 
 function sendJson(obj) {
-    // Write out the JSON response on a single line
     console.log(JSON.stringify(obj));
+}
+
+function clearSessionDir(dir) {
+    try {
+        if (fs.existsSync(dir)) {
+            const files = fs.readdirSync(dir);
+            for (const file of files) {
+                try {
+                    fs.unlinkSync(path.join(dir, file));
+                } catch (e) { /* ignore locked files */ }
+            }
+        }
+    } catch (e) { /* ignore */ }
 }
 
 process.on('uncaughtException', (err) => {
@@ -87,15 +107,43 @@ async function startSession() {
     isStarted = true;
 
     try {
+        // Clean up any stale socket instance
+        if (sock) {
+            try { sock.ev.removeAllListeners(); } catch (e) { }
+            try { sock.end(); } catch (e) { }
+            sock = null;
+        }
+
         const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
-        const { version, isLatest } = await fetchLatestBaileysVersion();
+
+        let version;
+        try {
+            const vData = await Promise.race([
+                fetchLatestBaileysVersion(),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('version fetch timeout')), 6000))
+            ]);
+            version = vData.version;
+        } catch {
+            version = [2, 3000, 1017531287]; // Fallback Baileys version
+        }
 
         sock = makeWASocket({
             version,
-            auth: state,
+            auth: {
+                creds: state.creds,
+                keys: makeCacheableSignalKeyStore(state.keys, logger)
+            },
             printQRInTerminal: false,
             logger: logger,
             browser: Browsers.windows('Desktop'),
+            syncFullHistory: false, // Prevents memory bloat & timeouts
+            markOnlineOnConnect: false,
+            generateHighQualityLinkPreview: false,
+            connectTimeoutMs: 60000,
+            defaultQueryTimeoutMs: 60000,
+            keepAliveIntervalMs: 25000,
+            emitOwnEvents: false,
+            getMessage: async () => undefined
         });
 
         sock.ev.on('creds.update', saveCreds);
@@ -104,13 +152,8 @@ async function startSession() {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
-                // Return QR as base64. Baileys gives us a raw string, we can use qrcode library to convert to base64 data URI
                 require('qrcode').toDataURL(qr, (err, url) => {
-                    if (!err) {
-                        // The url is something like "data:image/png;base64,iVBOR..."
-                        // We strip the prefix to match the old bridge behavior if necessary, or just send it as is.
-                        // Assuming C# can handle standard data URI or expects just base64 string. 
-                        // The original C# assumes base64 string directly, let's strip the prefix.
+                    if (!err && url) {
                         const b64 = url.replace(/^data:image\/png;base64,/, "");
                         sendJson({ event: 'qr', qrBase64: b64 });
                     }
@@ -119,31 +162,57 @@ async function startSession() {
 
             if (connection === 'close') {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
-                sendJson({ event: 'error', message: `Baileys connection closed. Reason: ${lastDisconnect?.error?.message} (Status Code: ${statusCode})` });
+                const errMessage = lastDisconnect?.error?.message || 'Connection closed';
+                sendJson({ event: 'error', message: `Baileys connection closed. Reason: ${errMessage} (Status Code: ${statusCode})` });
 
-                const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
-                if (shouldReconnect) {
-                    reconnectAttempts++;
-                    if (reconnectAttempts > 5) {
-                        sendJson({ event: 'expired' });
-                        return;
-                    }
-                    sendJson({ event: 'disconnected', reason: `reconnecting (${reconnectAttempts}/5)` });
-                    // Restart connection after incremental backoff
+                const isLoggedOut = (statusCode === DisconnectReason.loggedOut || statusCode === 401);
+
+                if (isLoggedOut) {
+                    // Actual WhatsApp logout (user unlinked device from phone)
+                    clearSessionDir(sessionDir);
+                    sendJson({ event: 'logged_out', message: 'WhatsApp session unlinked from phone.' });
                     isStarted = false;
-                    setTimeout(startSession, 2000 * reconnectAttempts);
-                } else {
-                    sendJson({ event: 'expired' });
+                    reconnectAttempts = 0;
+                    // Automatically restart session after 3s to emit a fresh QR code
+                    setTimeout(() => {
+                        startSession();
+                    }, 3000);
+                    return;
                 }
+
+                // Any other status code (515 restartRequired, 428 connectionClosed, 408 timedOut, network blips):
+                // DO NOT DELETE CREDENTIALS. Reconnect with exponential backoff!
+                reconnectAttempts++;
+                const delayMs = Math.min(30000, Math.max(2000, reconnectAttempts * 3000));
+
+                sendJson({
+                    event: 'disconnected',
+                    reason: `Connection interrupted (${errMessage}). Reconnecting in ${Math.round(delayMs / 1000)}s...`
+                });
+
+                if (sock) {
+                    try { sock.ev.removeAllListeners(); } catch (e) { }
+                    try { sock.end(); } catch (e) { }
+                    sock = null;
+                }
+
+                isStarted = false;
+                setTimeout(startSession, delayMs);
             } else if (connection === 'open') {
                 reconnectAttempts = 0;
-                const number = sock.user.id.split(':')[0] + '@s.whatsapp.net';
+                const rawId = sock?.user?.id || '';
+                const number = rawId.split(':')[0] + '@s.whatsapp.net';
                 sendJson({ event: 'connected', number: '+' + number.split('@')[0] });
             }
         });
 
     } catch (err) {
-        sendJson({ event: 'error', message: err.message });
+        isStarted = false;
+        sendJson({ event: 'error', message: err ? err.message : 'Unknown bridge start error' });
+        // Retry with backoff if initialization fails
+        reconnectAttempts++;
+        const retryDelay = Math.min(30000, reconnectAttempts * 4000);
+        setTimeout(startSession, retryDelay);
     }
 }
 
@@ -214,17 +283,31 @@ rl.on('line', async (line) => {
                 // Gracefully close connection while PRESERVING session credentials
                 // Next startup will auto-reconnect without needing a new QR scan
                 if (sock) {
-                    try { sock.end(); } catch (e) { /* ignore */ }
+                    try { sock.ev.removeAllListeners(); } catch (e) { }
+                    try { sock.end(); } catch (e) { }
+                    sock = null;
                 }
+                isStarted = false;
                 process.exit(0);
                 break;
             case 'logout':
-                // Permanently destroy session — user must re-scan QR code
-                // Only use when explicitly unlinking the WhatsApp device
-                if (sock) {
-                    try { await sock.logout(); } catch (e) { /* ignore */ }
+                // Permanently destroy session — user wants to switch account / re-scan QR
+                try {
+                    if (sock) {
+                        try { await sock.logout(); } catch (e) { }
+                        try { sock.ev.removeAllListeners(); } catch (e) { }
+                        try { sock.end(); } catch (e) { }
+                        sock = null;
+                    }
+                    clearSessionDir(sessionDir);
+                    sendJson({ event: 'logged_out', message: 'WhatsApp session unlinked. Ready for new QR scan.' });
+                } catch (e) {
+                    sendJson({ event: 'error', message: 'Logout error: ' + (e ? e.message : 'unknown') });
                 }
-                process.exit(0);
+                // Restart to immediately generate a fresh QR code
+                isStarted = false;
+                reconnectAttempts = 0;
+                setTimeout(startSession, 1500);
                 break;
         }
     } catch (err) {

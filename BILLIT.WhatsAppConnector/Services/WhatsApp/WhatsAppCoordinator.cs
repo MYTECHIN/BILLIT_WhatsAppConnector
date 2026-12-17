@@ -121,11 +121,13 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
         public async Task DisconnectAsync()
         {
             await _currentService.DisconnectAsync();
-            if (_currentService.Mode != WhatsAppMode.Disabled)
-            {
-                _logger.LogInformation("WhatsApp service deactivated. Returning to dead state (Disabled)...");
-                await SwitchModeAsync(WhatsAppMode.Disabled);
-            }
+            _logger.LogInformation("WhatsApp service paused/disconnected.");
+        }
+
+        public async Task LogoutAsync()
+        {
+            _logger.LogInformation("Logging out and unlinking WhatsApp session...");
+            await _currentService.LogoutAsync();
         }
 
         public Task<(bool Success, string? MessageId, string? Error)> SendTextAsync(long messageLogId, string to, string message) =>

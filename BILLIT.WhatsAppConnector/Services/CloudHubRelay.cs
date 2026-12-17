@@ -13,6 +13,16 @@ namespace BILLIT.WhatsAppConnector.Services
         private readonly ConnectorConfig _config;
         private readonly ILogger<CloudHubRelay> _logger;
         private HubConnection? _connection;
+        private static readonly System.Threading.Channels.Channel<bool> _reconnectSignal =
+            System.Threading.Channels.Channel.CreateUnbounded<bool>();
+
+        public static string CurrentState { get; private set; } = "NotConfigured";
+        public static string? LastError { get; private set; }
+
+        public static void TriggerReconnect()
+        {
+            _reconnectSignal.Writer.TryWrite(true);
+        }
 
         public CloudHubRelay(
             IPrinterService printerService,
@@ -53,14 +63,22 @@ namespace BILLIT.WhatsAppConnector.Services
             {
                 if (!_config.IsCloudHubConfigured())
                 {
+                    CurrentState = "NotConfigured";
                     _logger.LogInformation("Cloud Hub is not configured. Running in Local Standalone Mode (Port {Port}).", _config.Port);
-                    // Check every 30s in case config is updated at runtime via API
-                    await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
+                    
+                    var delayTask = Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
+                    var signalTask = _reconnectSignal.Reader.WaitToReadAsync(stoppingToken).AsTask();
+                    var completed = await Task.WhenAny(delayTask, signalTask);
+                    if (completed == signalTask && _reconnectSignal.Reader.TryRead(out _))
+                    {
+                        _logger.LogInformation("Cloud Hub configuration detected. Initiating connection immediately...");
+                    }
                     continue;
                 }
 
                 try
                 {
+                    CurrentState = "Connecting";
                     await InitializeAndRunHubAsync(stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -69,42 +87,54 @@ namespace BILLIT.WhatsAppConnector.Services
                 }
                 catch (Exception ex)
                 {
+                    CurrentState = "Disconnected";
+                    LastError = ex.Message;
                     _logger.LogWarning(ex, "Cloud Hub relay disconnected. Retrying in 15 seconds...");
-                    try { await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken); } catch { }
+                    
+                    var delayTask = Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+                    var signalTask = _reconnectSignal.Reader.WaitToReadAsync(stoppingToken).AsTask();
+                    var completed = await Task.WhenAny(delayTask, signalTask);
+                    if (completed == signalTask && _reconnectSignal.Reader.TryRead(out _))
+                    {
+                        _logger.LogInformation("Immediate reconnect signal received.");
+                    }
                 }
             }
         }
 
         private async Task InitializeAndRunHubAsync(CancellationToken ct)
         {
-            if (_connection == null)
+            if (_connection != null)
             {
-                _connection = new HubConnectionBuilder()
-                    .WithUrl(_config.HubUrl, options =>
-                    {
-                        options.AccessTokenProvider = () => Task.FromResult<string?>(_config.ConnectorToken);
-                        options.HttpMessageHandlerFactory = handler =>
-                        {
-                            if (handler is HttpClientHandler clientHandler && ShouldBypassCertificateValidation())
-                            {
-                                _logger.LogWarning(
-                                    "⚠ TLS certificate validation is DISABLED for this connection because " +
-                                    "AllowInvalidHubCertificate=true and HubUrl targets a loopback address ({Url}). " +
-                                    "This is only intended for local development against an untrusted ASP.NET Core " +
-                                    "dev certificate. It has no effect on non-loopback HubUrls and must never be " +
-                                    "enabled for a production/hosted connector.",
-                                    _config.HubUrl);
-                                clientHandler.ServerCertificateCustomValidationCallback =
-                                    HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
-                            }
-                            return handler;
-                        };
-                    })
-                    .WithAutomaticReconnect(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1) })
-                    .Build();
-
-                RegisterHubHandlers(_connection);
+                try { await _connection.DisposeAsync(); } catch { }
+                _connection = null;
             }
+
+            _connection = new HubConnectionBuilder()
+                .WithUrl(_config.HubUrl, options =>
+                {
+                    options.AccessTokenProvider = () => Task.FromResult<string?>(_config.ConnectorToken);
+                    options.HttpMessageHandlerFactory = handler =>
+                    {
+                        if (handler is HttpClientHandler clientHandler && ShouldBypassCertificateValidation())
+                        {
+                            _logger.LogWarning(
+                                "⚠ TLS certificate validation is DISABLED for this connection because " +
+                                "AllowInvalidHubCertificate=true and HubUrl targets a loopback address ({Url}). " +
+                                "This is only intended for local development against an untrusted ASP.NET Core " +
+                                "dev certificate. It has no effect on non-loopback HubUrls and must never be " +
+                                "enabled for a production/hosted connector.",
+                                _config.HubUrl);
+                            clientHandler.ServerCertificateCustomValidationCallback =
+                                HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
+                        }
+                        return handler;
+                    };
+                })
+                .WithAutomaticReconnect(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1) })
+                .Build();
+
+            RegisterHubHandlers(_connection);
 
             await ConnectWithRetryAsync(ct);
 
@@ -178,7 +208,8 @@ namespace BILLIT.WhatsAppConnector.Services
                         bytes,
                         payload.PrinterName,
                         payload.Copies <= 0 ? 1 : payload.Copies,
-                        payload.PaperSize ?? "80mm");
+                        payload.PaperSize ?? "80mm",
+                        payload.ScaleMode);
                 }
                 catch (Exception ex)
                 {
@@ -350,8 +381,38 @@ namespace BILLIT.WhatsAppConnector.Services
                 }
             });
 
+            conn.On("Logout", async () =>
+            {
+                try
+                {
+                    _logger.LogInformation("Cloud Hub commanded WhatsApp Logout / Unlink.");
+                    await _whatsAppService.LogoutAsync();
+                }
+                catch (Exception ex) { _logger.LogError(ex, "Error unlinking WhatsApp session"); }
+            });
+
+            conn.On("UnlinkWhatsApp", async () =>
+            {
+                try
+                {
+                    _logger.LogInformation("Cloud Hub commanded UnlinkWhatsApp.");
+                    await _whatsAppService.LogoutAsync();
+                }
+                catch (Exception ex) { _logger.LogError(ex, "Error unlinking WhatsApp session"); }
+            });
+
+            conn.Reconnecting += err =>
+            {
+                CurrentState = "Reconnecting";
+                LastError = err?.Message;
+                _logger.LogWarning("Cloud Hub connection lost. Reconnecting... {Error}", err?.Message);
+                return Task.CompletedTask;
+            };
+
             conn.Reconnected += async _ =>
             {
+                CurrentState = "Connected";
+                LastError = null;
                 _logger.LogInformation("SignalR connection restored to cloud hub.");
                 // Always restore printer reporting immediately
                 await ReportPrintersAsync();
@@ -359,6 +420,14 @@ namespace BILLIT.WhatsAppConnector.Services
                 {
                     await PushCurrentWhatsAppStatusAsync();
                 }
+            };
+
+            conn.Closed += err =>
+            {
+                CurrentState = "Disconnected";
+                LastError = err?.Message;
+                _logger.LogWarning("SignalR connection to cloud hub closed. {Error}", err?.Message);
+                return Task.CompletedTask;
             };
         }
 
@@ -447,19 +516,32 @@ namespace BILLIT.WhatsAppConnector.Services
             {
                 try
                 {
+                    CurrentState = "Connecting";
                     await _connection.StartAsync(ct);
+                    CurrentState = "Connected";
+                    LastError = null;
                     _logger.LogInformation("✓ Connected to BILLIT cloud hub: {Url}", _config.HubUrl);
                     return;
                 }
                 catch (Exception ex)
                 {
+                    CurrentState = "Disconnected";
                     attempts++;
-                    var delay = Math.Min(60, (int)Math.Pow(2, Math.Min(attempts, 6)));
+                    var delay = Math.Min(30, (int)Math.Pow(2, Math.Min(attempts, 5)));
                     var (category, detail) = ClassifyConnectionFailure(ex);
+                    LastError = $"{category}: {detail}";
                     _logger.LogWarning(
                         "Connecting to cloud hub failed ({Attempt}) [{Category}]: {Detail}. Retrying in {Delay}s.",
                         attempts, category, detail, delay);
-                    await Task.Delay(TimeSpan.FromSeconds(delay), ct);
+
+                    var delayTask = Task.Delay(TimeSpan.FromSeconds(delay), ct);
+                    var signalTask = _reconnectSignal.Reader.WaitToReadAsync(ct).AsTask();
+                    var completed = await Task.WhenAny(delayTask, signalTask);
+                    if (completed == signalTask && _reconnectSignal.Reader.TryRead(out _))
+                    {
+                        _logger.LogInformation("Configuration changed during backoff. Retrying connection now...");
+                        return; // return so caller can re-initialize with new credentials immediately
+                    }
                 }
             }
         }
@@ -520,7 +602,7 @@ namespace BILLIT.WhatsAppConnector.Services
 
         private record SendTextPayload(long MessageLogId, string To, string Message);
         private record SendDocumentPayload(long MessageLogId, string To, string Caption, string FileBase64, string FileName);
-        private record PrintDocumentPayload(long PrintJobLogId, string FileName, string? PrinterName, int Copies, string FileBase64, string? PaperSize = "80mm");
+        private record PrintDocumentPayload(long PrintJobLogId, string FileName, string? PrinterName, int Copies, string FileBase64, string? PaperSize = "80mm", string? ScaleMode = null);
         private record PrintRawPayload(long? PrintJobLogId, string? PrinterName, string DataBase64);
         private record PrinterActionPayload(string? PrinterName);
     }

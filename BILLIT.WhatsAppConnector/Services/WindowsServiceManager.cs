@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BILLIT.WhatsAppConnector.Services.WhatsApp;
 
 namespace BILLIT.WhatsAppConnector.Services
 {
@@ -46,6 +47,44 @@ namespace BILLIT.WhatsAppConnector.Services
         {
             Console.WriteLine($"Installing '{DisplayName}' as a Windows Service...");
 
+            // Pre-seed ProgramData configuration directory and file
+            try
+            {
+                var dataDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "BILLIT",
+                    "WhatsAppConnector");
+                Directory.CreateDirectory(dataDir);
+                var targetConfig = Path.Combine(dataDir, "connector.config.json");
+                if (!File.Exists(targetConfig))
+                {
+                    var sourceConfig = Path.Combine(AppContext.BaseDirectory, "connector.config.json");
+                    if (File.Exists(sourceConfig))
+                    {
+                        File.Copy(sourceConfig, targetConfig, overwrite: false);
+                    }
+                    else
+                    {
+                        var defaultCfg = new ConnectorConfig
+                        {
+                            Mode = WhatsAppMode.LocalBridge,
+                            HubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector"
+                        };
+                        defaultCfg.Save();
+                    }
+                }
+            }
+            catch { }
+
+            // Stop and delete existing service if already installed
+            try
+            {
+                await RunScAsync($"stop \"{ServiceName}\"");
+                await RunScAsync($"delete \"{ServiceName}\"");
+                await Task.Delay(1000);
+            }
+            catch { }
+
             var binPath = $"\"{exePath}\"";
             var createCmd = $"create \"{ServiceName}\" binPath= \"{binPath}\" start= auto DisplayName= \"{DisplayName}\"";
             await RunScAsync(createCmd);
@@ -53,15 +92,41 @@ namespace BILLIT.WhatsAppConnector.Services
             var descCmd = $"description \"{ServiceName}\" \"{Description}\"";
             await RunScAsync(descCmd);
 
-            // Configure automatic recovery (restart service on failure)
-            var failCmd = $"failure \"{ServiceName}\" reset= 86400 actions= restart/60000/restart/60000/restart/60000";
+            // Configure automatic recovery (restart service on failure after 5s, 10s, 20s)
+            var failCmd = $"failure \"{ServiceName}\" reset= 86400 actions= restart/5000/restart/10000/restart/20000";
             await RunScAsync(failCmd);
+
+            // Add Windows Firewall rule for port 5050
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "netsh.exe",
+                    Arguments = "advfirewall firewall add rule name=\"BILLIT Device Agent\" dir=in action=allow protocol=TCP localport=5050",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using var p = Process.Start(psi);
+                p?.WaitForExit(3000);
+            }
+            catch { }
 
             Console.WriteLine("Starting service...");
             await RunScAsync($"start \"{ServiceName}\"");
 
             Console.WriteLine("\n✓ Installation complete! The service will now run automatically on Windows boot.");
             Console.WriteLine("✓ Control panel is accessible at: http://localhost:5050/");
+
+            // Automatically open dashboard in default browser
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "http://localhost:5050/",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
         }
 
         private static async Task UninstallServiceAsync()

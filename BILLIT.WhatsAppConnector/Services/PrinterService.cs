@@ -103,7 +103,7 @@ namespace BILLIT.WhatsAppConnector.Services
             return GetPrinterDetailsWindows();
         }
 
-        public async Task<(bool Success, string? Error)> PrintPdfAsync(byte[] pdfBytes, string? printerName, int copies = 1, string? paperSize = "80mm")
+        public async Task<(bool Success, string? Error)> PrintPdfAsync(byte[] pdfBytes, string? printerName, int copies = 1, string? paperSize = "80mm", string? scaleMode = null)
         {
             if (!OperatingSystem.IsWindows())
             {
@@ -149,17 +149,22 @@ namespace BILLIT.WhatsAppConnector.Services
                     ? "-print-to-default"
                     : $"-print-to \"{printerName}\"";
 
-                // Optimized paper fit settings
+                // Optimized 1:1 scaling for calibrated thermal rolls and die-cut barcode/QR labels
                 var settingsList = new List<string>();
-                if (string.Equals(paperSize, "A4", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(paperSize, "Letter", StringComparison.OrdinalIgnoreCase))
+                var normalizedScale = string.IsNullOrWhiteSpace(scaleMode)
+                    ? ((string.Equals(paperSize, "A4", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(paperSize, "Letter", StringComparison.OrdinalIgnoreCase))
+                        ? "fit"
+                        : "noscale")
+                    : scaleMode.Trim().ToLowerInvariant();
+
+                if (normalizedScale is "noscale" or "fit" or "shrink")
                 {
-                    settingsList.Add("fit");
+                    settingsList.Add(normalizedScale);
                 }
-                else // 80mm or 58mm thermal rolls
+                else
                 {
-                    settingsList.Add("shrink");
-                    settingsList.Add("fit");
+                    settingsList.Add("noscale");
                 }
 
                 if (copies > 1)

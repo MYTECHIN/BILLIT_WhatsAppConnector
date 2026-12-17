@@ -178,7 +178,9 @@ try
             {
                 IsConfigured = cfg.IsCloudHubConfigured(),
                 Url = cfg.HubUrl,
-                HasToken = !string.IsNullOrWhiteSpace(cfg.ConnectorToken)
+                HasToken = !string.IsNullOrWhiteSpace(cfg.ConnectorToken),
+                State = CloudHubRelay.CurrentState,
+                LastError = CloudHubRelay.LastError
             }
         });
     });
@@ -237,7 +239,7 @@ try
         try
         {
             var bytes = Convert.FromBase64String(req.FileBase64);
-            var (success, error) = await pm.PrintPdfAsync(bytes, req.PrinterName, req.Copies <= 0 ? 1 : req.Copies, req.PaperSize);
+            var (success, error) = await pm.PrintPdfAsync(bytes, req.PrinterName, req.Copies <= 0 ? 1 : req.Copies, req.PaperSize, req.ScaleMode);
             if (success) return Results.Ok(new { Success = true });
             return Results.BadRequest(new { Success = false, Error = error });
         }
@@ -306,17 +308,41 @@ try
     // ---------------- CLOUD HUB PAIRING ENDPOINT ----------------
     app.MapPost("/api/cloudhub/config", (CloudHubConfigRequest req, ConnectorConfig cfg) =>
     {
-        if (string.IsNullOrWhiteSpace(req.HubUrl) || string.IsNullOrWhiteSpace(req.ConnectorToken))
+        string? hubUrl = req.HubUrl;
+        string? token = req.ConnectorToken;
+
+        // Auto-parse if user pasted JSON setup key into either field
+        if (!string.IsNullOrWhiteSpace(req.ConnectorToken) && req.ConnectorToken.Trim().StartsWith("{"))
         {
-            return Results.BadRequest(new { Success = false, Error = "HubUrl and ConnectorToken are required." });
+            var (parsedHub, parsedToken) = ConnectorConfig.TryParseSetupKey(req.ConnectorToken);
+            if (!string.IsNullOrWhiteSpace(parsedHub)) hubUrl = parsedHub;
+            if (!string.IsNullOrWhiteSpace(parsedToken)) token = parsedToken;
+        }
+        else if (!string.IsNullOrWhiteSpace(req.HubUrl) && req.HubUrl.Trim().StartsWith("{"))
+        {
+            var (parsedHub, parsedToken) = ConnectorConfig.TryParseSetupKey(req.HubUrl);
+            if (!string.IsNullOrWhiteSpace(parsedHub)) hubUrl = parsedHub;
+            if (!string.IsNullOrWhiteSpace(parsedToken)) token = parsedToken;
         }
 
-        cfg.HubUrl = req.HubUrl.Trim();
-        cfg.ConnectorToken = req.ConnectorToken.Trim();
+        if (string.IsNullOrWhiteSpace(hubUrl))
+        {
+            hubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector";
+        }
+
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return Results.BadRequest(new { Success = false, Error = "ConnectorToken is required. Please paste your shop setup key or token." });
+        }
+
+        cfg.HubUrl = hubUrl.Trim();
+        cfg.ConnectorToken = token.Trim();
         cfg.Save();
 
-        Log.Information("Cloud Hub credentials updated. New Hub URL: {Url}", cfg.HubUrl);
-        return Results.Ok(new { Success = true, Message = "Cloud Hub settings saved. Connection will re-affirm automatically." });
+        CloudHubRelay.TriggerReconnect();
+
+        Log.Information("Cloud Hub credentials updated. Connecting to {Url}...", cfg.HubUrl);
+        return Results.Ok(new { Success = true, Message = "Cloud Hub settings saved. Connecting to server now...", HubUrl = cfg.HubUrl });
     });
 
     // ---------------- WHATSAPP ENDPOINTS (DEAD BY DEFAULT — ON DEMAND) ----------------
@@ -398,10 +424,36 @@ try
         return Results.Ok(new
         {
             Success = true,
-            Message = "WhatsApp service disconnected and returned to dead state",
-            Mode = "Disabled",
-            State = "Disabled",
-            IsDead = true
+            Message = "WhatsApp service paused",
+            Mode = "LocalBridge",
+            State = "Disconnected",
+            IsDead = false
+        });
+    });
+
+    app.MapPost("/api/whatsapp/logout", async (IWhatsAppService wa) =>
+    {
+        await wa.LogoutAsync();
+        return Results.Ok(new
+        {
+            Success = true,
+            Message = "WhatsApp account unlinked. A fresh QR code is being generated.",
+            Mode = "LocalBridge",
+            State = "PendingQr",
+            IsDead = false
+        });
+    });
+
+    app.MapPost("/api/whatsapp/change-account", async (IWhatsAppService wa) =>
+    {
+        await wa.LogoutAsync();
+        return Results.Ok(new
+        {
+            Success = true,
+            Message = "WhatsApp account unlinked. Scan new QR code with your new device.",
+            Mode = "LocalBridge",
+            State = "PendingQr",
+            IsDead = false
         });
     });
 
@@ -439,6 +491,7 @@ public class PrintRequest
     public string? PrinterName { get; set; }
     public int Copies { get; set; } = 1;
     public string? PaperSize { get; set; } = "80mm";
+    public string? ScaleMode { get; set; }
     public string FileBase64 { get; set; } = "";
 }
 

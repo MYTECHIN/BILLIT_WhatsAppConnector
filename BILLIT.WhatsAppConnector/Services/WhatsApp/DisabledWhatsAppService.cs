@@ -23,6 +23,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
 
         public Task StartAsync() => Task.CompletedTask;
         public Task DisconnectAsync() => Task.CompletedTask;
+        public Task LogoutAsync() => Task.CompletedTask;
 
         public Task<(bool Success, string? MessageId, string? Error)> SendTextAsync(long messageLogId, string to, string message)
         {

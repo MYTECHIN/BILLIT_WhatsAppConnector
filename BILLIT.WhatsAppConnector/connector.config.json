@@ -1,7 +1,7 @@
 {
-  "Mode": "Disabled",
-  // "HubUrl": "https://biservices.mytechin.com/hubs/whatsapp-connector",
-  "HubUrl": "https://localhost:7237/hubs/whatsapp-connector",
+  "Mode": "LocalBridge",
+  "HubUrl": "https://biservices.mytechin.com/hubs/whatsapp-connector",
   "ConnectorToken": "",
-  "NodeExecutablePath": null, "AllowInvalidHubCertificate": false
+  "NodeExecutablePath": null,
+  "AllowInvalidHubCertificate": false
 }

@@ -33,12 +33,14 @@ namespace BILLIT.WhatsAppConnector.Services
 
             if (File.Exists(localConfig) && !File.Exists(prodConfig))
             {
-                _configFilePath = localConfig;
+                try
+                {
+                    File.Copy(localConfig, prodConfig, overwrite: false);
+                }
+                catch { }
             }
-            else
-            {
-                _configFilePath = prodConfig;
-            }
+
+            _configFilePath = File.Exists(prodConfig) ? prodConfig : (File.Exists(localConfig) ? localConfig : prodConfig);
 
             _sessionDir = Path.Combine(_dataDir, "session");
             _logsDir = Path.Combine(_dataDir, "logs");

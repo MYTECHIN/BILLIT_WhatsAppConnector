@@ -13,7 +13,7 @@ namespace BILLIT.WhatsAppConnector
 
         public bool IsWhatsAppActive => Mode != WhatsAppMode.Disabled;
 
-        public string HubUrl { get; set; } = string.Empty;
+        public string HubUrl { get; set; } = "https://biservices.mytechin.com/hubs/whatsapp-connector";
         public string ConnectorToken { get; set; } = string.Empty;
 
         // Meta WhatsApp Business Cloud API Settings
@@ -48,6 +48,12 @@ namespace BILLIT.WhatsAppConnector
         {
             try
             {
+                var dir = Path.GetDirectoryName(ConfigFilePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
                 var options = new JsonSerializerOptions { WriteIndented = true };
                 var json = JsonSerializer.Serialize(this, options);
                 File.WriteAllText(ConfigFilePath, json);
@@ -62,11 +68,13 @@ namespace BILLIT.WhatsAppConnector
         {
             if (!Exists())
             {
-                // Non-blocking default: Allows printing service to start 100% offline without pairing
-                return new ConnectorConfig
+                var newCfg = new ConnectorConfig
                 {
-                    Mode = WhatsAppMode.Disabled
+                    Mode = WhatsAppMode.LocalBridge,
+                    HubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector"
                 };
+                newCfg.Save();
+                return newCfg;
             }
 
             try
@@ -79,13 +87,51 @@ namespace BILLIT.WhatsAppConnector
                     AllowTrailingCommas = true
                 });
 
-                return config ?? new ConnectorConfig { Mode = WhatsAppMode.Disabled };
+                if (config != null)
+                {
+                    if (string.IsNullOrWhiteSpace(config.HubUrl))
+                    {
+                        config.HubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector";
+                    }
+                    return config;
+                }
+
+                return new ConnectorConfig { Mode = WhatsAppMode.LocalBridge };
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Config] Error reading {ConfigFilePath}: {ex.Message}. Using defaults.");
-                return new ConnectorConfig { Mode = WhatsAppMode.Disabled };
+                return new ConnectorConfig { Mode = WhatsAppMode.LocalBridge };
             }
+        }
+
+        public static (string? HubUrl, string? Token) TryParseSetupKey(string input)
+        {
+            if (string.IsNullOrWhiteSpace(input)) return (null, null);
+            var trimmed = input.Trim();
+
+            if (trimmed.StartsWith("{") && trimmed.EndsWith("}"))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(trimmed);
+                    var root = doc.RootElement;
+                    if (root.TryGetProperty("data", out var data))
+                    {
+                        var t = data.TryGetProperty("connectorToken", out var dt) ? dt.GetString() : null;
+                        var h = data.TryGetProperty("hubUrl", out var dh) ? dh.GetString() : null;
+                        return (h, t);
+                    }
+
+                    var token = root.TryGetProperty("connectorToken", out var rt) ? rt.GetString() : null;
+                    var hub = root.TryGetProperty("hubUrl", out var rh) ? rh.GetString() : null;
+                    return (hub, token);
+                }
+                catch { }
+            }
+
+            // If not JSON, treat input directly as connector token
+            return (null, trimmed);
         }
 
         public bool IsCloudHubConfigured()

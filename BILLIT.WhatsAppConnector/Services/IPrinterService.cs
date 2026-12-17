@@ -6,7 +6,8 @@ namespace BILLIT.WhatsAppConnector.Services
         string? PrinterName,
         int Copies,
         string FileBase64,
-        string? PaperSize = "80mm" // "80mm", "58mm", "A4", or "Default"
+        string? PaperSize = "80mm", // "80mm", "58mm", "A4", "Label_2x1", or "Default"
+        string? ScaleMode = null    // "noscale" | "fit" | "shrink"
     );
 
     public record RawPrintRequest(
@@ -19,7 +20,7 @@ namespace BILLIT.WhatsAppConnector.Services
         IReadOnlyList<string> GetInstalledPrinters();
         string? GetDefaultPrinterName();
         IReadOnlyList<PrinterInfo> GetPrinterDetails();
-        Task<(bool Success, string? Error)> PrintPdfAsync(byte[] pdfBytes, string? printerName, int copies = 1, string? paperSize = "80mm");
+        Task<(bool Success, string? Error)> PrintPdfAsync(byte[] pdfBytes, string? printerName, int copies = 1, string? paperSize = "80mm", string? scaleMode = null);
         Task<(bool Success, string? Error)> PrintRawAsync(byte[] rawBytes, string? printerName);
         Task<(bool Success, string? Error)> PrintRawTextAsync(string text, string? printerName);
         Task<(bool Success, string? Error)> PrintTestReceiptAsync(string? printerName);

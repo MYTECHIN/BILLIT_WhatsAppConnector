@@ -8,14 +8,14 @@ namespace BILLIT.WhatsAppConnector.Services
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BILLIT Device Agent — Local Control Panel</title>
+    <title>BILLIT Device Agent — Production Control Panel</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <style>
         :root {
             --bg: #090d16;
-            --surface: rgba(19, 27, 44, 0.7);
+            --surface: rgba(19, 27, 44, 0.75);
             --surface-border: rgba(255, 255, 255, 0.08);
             --primary: #3b82f6;
             --primary-glow: rgba(59, 130, 246, 0.25);
@@ -49,7 +49,7 @@ namespace BILLIT.WhatsAppConnector.Services
         }
 
         .container {
-            max-width: 960px;
+            max-width: 980px;
             width: 100%;
         }
 
@@ -57,28 +57,31 @@ namespace BILLIT.WhatsAppConnector.Services
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 36px;
+            margin-bottom: 30px;
             padding-bottom: 20px;
             border-bottom: 1px solid var(--surface-border);
+            flex-wrap: wrap;
+            gap: 16px;
         }
 
         .brand {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 14px;
         }
 
         .brand-logo {
-            width: 44px;
-            height: 44px;
+            width: 48px;
+            height: 48px;
             background: linear-gradient(135deg, #2563eb, #38bdf8);
-            border-radius: 12px;
+            border-radius: 14px;
             display: flex;
             align-items: center;
             justify-content: center;
             font-weight: 800;
-            font-size: 20px;
+            font-size: 22px;
             box-shadow: 0 8px 24px var(--primary-glow);
+            color: #fff;
         }
 
         .brand-text h1 {
@@ -101,7 +104,7 @@ namespace BILLIT.WhatsAppConnector.Services
             letter-spacing: 0.5px;
             display: inline-flex;
             align-items: center;
-            gap: 6px;
+            gap: 8px;
         }
 
         .badge-live {
@@ -127,7 +130,7 @@ namespace BILLIT.WhatsAppConnector.Services
 
         .grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
             gap: 24px;
             margin-bottom: 24px;
         }
@@ -153,6 +156,8 @@ namespace BILLIT.WhatsAppConnector.Services
             justify-content: space-between;
             align-items: center;
             margin-bottom: 18px;
+            flex-wrap: wrap;
+            gap: 8px;
         }
 
         .card-title {
@@ -179,10 +184,13 @@ namespace BILLIT.WhatsAppConnector.Services
             justify-content: space-between;
             padding: 8px 0;
             border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+            align-items: center;
+            gap: 12px;
         }
 
         .data-label {
             color: var(--text-muted);
+            font-size: 13px;
         }
 
         .data-value {
@@ -190,6 +198,8 @@ namespace BILLIT.WhatsAppConnector.Services
             font-weight: 500;
             font-family: 'JetBrains Mono', monospace;
             font-size: 13px;
+            text-align: right;
+            word-break: break-all;
         }
 
         .card-footer {
@@ -201,7 +211,7 @@ namespace BILLIT.WhatsAppConnector.Services
             flex-wrap: wrap;
         }
 
-        button, select {
+        button, select, input, textarea {
             background: rgba(255, 255, 255, 0.05);
             border: 1px solid var(--surface-border);
             color: var(--text);
@@ -209,9 +219,12 @@ namespace BILLIT.WhatsAppConnector.Services
             border-radius: 10px;
             font-size: 13px;
             font-weight: 600;
-            cursor: pointer;
             transition: all 0.2s ease;
             outline: none;
+        }
+
+        button {
+            cursor: pointer;
         }
 
         button:hover {
@@ -237,6 +250,30 @@ namespace BILLIT.WhatsAppConnector.Services
             border-color: rgba(255, 255, 255, 0.12);
         }
 
+        button.btn-danger {
+            background: rgba(239, 68, 68, 0.15);
+            border: 1px solid rgba(239, 68, 68, 0.3);
+            color: #f87171;
+        }
+
+        button.btn-danger:hover {
+            background: rgba(239, 68, 68, 0.25);
+            border-color: rgba(239, 68, 68, 0.5);
+        }
+
+        input, textarea {
+            width: 100%;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 12px;
+            background: rgba(0, 0, 0, 0.3);
+            border: 1px solid var(--surface-border);
+        }
+
+        input:focus, textarea:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 0 2px var(--primary-glow);
+        }
+
         .qr-box {
             background: white;
             padding: 14px;
@@ -247,23 +284,25 @@ namespace BILLIT.WhatsAppConnector.Services
         }
 
         .qr-box img {
-            width: 180px;
-            height: 180px;
+            width: 190px;
+            height: 190px;
             display: block;
         }
 
         .status-pill {
-            display: inline-block;
-            padding: 3px 10px;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
             border-radius: 12px;
             font-size: 12px;
             font-weight: 600;
         }
 
-        .pill-connected { background: rgba(16, 185, 129, 0.15); color: #34d399; }
-        .pill-disconnected { background: rgba(239, 68, 68, 0.15); color: #f87171; }
-        .pill-pending { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
-        .pill-disabled { background: rgba(148, 163, 184, 0.15); color: #94a3b8; }
+        .pill-connected { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+        .pill-disconnected { background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
+        .pill-pending { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+        .pill-disabled { background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); }
 
         #alert-box {
             display: none;
@@ -272,6 +311,7 @@ namespace BILLIT.WhatsAppConnector.Services
             border-radius: 12px;
             font-size: 14px;
             font-weight: 500;
+            width: 100%;
         }
 
         .alert-success { background: rgba(16, 185, 129, 0.2); border: 1px solid var(--success); color: #a7f3d0; }
@@ -292,6 +332,14 @@ namespace BILLIT.WhatsAppConnector.Services
             word-break: break-all;
             margin-top: 14px;
         }
+
+        .pairing-box {
+            background: rgba(0, 0, 0, 0.25);
+            border: 1px dashed var(--surface-border);
+            border-radius: 12px;
+            padding: 16px;
+            margin-top: 14px;
+        }
     </style>
 </head>
 <body>
@@ -301,19 +349,104 @@ namespace BILLIT.WhatsAppConnector.Services
                 <div class="brand-logo">B</div>
                 <div class="brand-text">
                     <h1>BILLIT Device Agent</h1>
-                    <p>Independent Printing & Multi-Scenario Messaging Hub</p>
+                    <p>Production POS Hardware & WhatsApp Automation Engine</p>
                 </div>
             </div>
             <div class="badge badge-live">
                 <div class="badge-pulse"></div>
-                Service Active: Port 5050
+                Agent Live: Port 5050
             </div>
         </header>
 
         <div id="alert-box"></div>
 
+        <!-- 1. CLOUD HUB PRODUCTION CONNECTION CARD -->
+        <div class="card" style="margin-bottom: 24px;">
+            <div class="card-header">
+                <div class="card-title">
+                    <span class="icon">☁️</span>
+                    <span>Production Cloud Hub Connection</span>
+                </div>
+                <span class="status-pill" id="hub-pill">Checking...</span>
+            </div>
+            <div class="card-body">
+                <p style="margin-bottom: 12px;">Connects this cashier terminal to the central BILLIT Production Server (<strong>https://biservices.mytechin.com</strong>) for remote invoice printing and automated WhatsApp billing notifications.</p>
+
+                <div class="data-row">
+                    <span class="data-label">Production Hub URL</span>
+                    <span class="data-value" id="val-hub-url">https://biservices.mytechin.com/hubs/whatsapp-connector</span>
+                </div>
+                <div class="data-row">
+                    <span class="data-label">Shop Machine Token</span>
+                    <span class="data-value" id="val-hub-token-status">Checking...</span>
+                </div>
+                <div class="data-row" id="row-hub-error" style="display:none;">
+                    <span class="data-label" style="color: var(--danger);">Connection Error</span>
+                    <span class="data-value" id="val-hub-error" style="color: #f87171; font-size: 11px;">-</span>
+                </div>
+
+                <div class="pairing-box">
+                    <label style="font-size: 12px; font-weight: 600; color: var(--text); display: block; margin-bottom: 6px;">
+                        Pair with Shop (Paste Setup Key or Token from BILLIT Portal):
+                    </label>
+                    <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 10px;">
+                        In BILLIT Web Portal -> Settings -> WhatsApp / Printing -> click <strong>"Generate Connector Setup Key"</strong>, then paste the key or token below:
+                    </p>
+                    <textarea id="input-setup-key" rows="2" placeholder='Paste Setup Key JSON (e.g. {"connectorToken":"...", "hubUrl":"..."}) or raw token here'></textarea>
+                    
+                    <div style="margin-top: 10px; display: flex; gap: 8px;">
+                        <button class="btn-primary" onclick="saveCloudHubPairing()">Save & Connect to Cloud Hub</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <div class="grid">
-            <!-- Printing Subsystem Card -->
+            <!-- 2. WHATSAPP SUBSYSTEM CARD -->
+            <div class="card">
+                <div class="card-header">
+                    <div class="card-title">
+                        <span class="icon">💬</span>
+                        <span>WhatsApp Engine</span>
+                    </div>
+                    <span class="status-pill" id="wa-pill">Checking...</span>
+                </div>
+                <div class="card-body">
+                    <div class="data-row">
+                        <span class="data-label">Active Mode</span>
+                        <span class="data-value" id="val-wa-mode">-</span>
+                    </div>
+                    <div class="data-row">
+                        <span class="data-label">Linked Number</span>
+                        <span class="data-value" id="val-wa-number">None</span>
+                    </div>
+                    
+                    <div style="margin-top: 14px;">
+                        <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 6px;">WhatsApp Provider Mode:</label>
+                        <select id="mode-select" onchange="changeMode(this.value)" style="width: 100%;">
+                            <option value="LocalBridge">Local WhatsApp Bridge (Baileys / Scan QR) — Persistent</option>
+                            <option value="CloudApi">Meta WhatsApp Cloud API (Official Business API)</option>
+                            <option value="Disabled">Disabled (Printing Only — Zero Memory Overhead)</option>
+                        </select>
+                    </div>
+
+                    <div id="qr-container" style="display: none; text-align: center;">
+                        <p style="font-size: 12px; margin-top: 12px; color: var(--warning); font-weight: 600;">Scan QR Code with WhatsApp (Linked Devices):</p>
+                        <div class="qr-box">
+                            <img id="qr-image" src="" alt="WhatsApp QR Code">
+                        </div>
+                        <p style="font-size: 11px; color: var(--text-muted);">Session credentials are saved permanently on this computer. You only scan once.</p>
+                    </div>
+
+                    <div id="wa-error" style="display:none; margin-top: 10px; font-size: 12px; color: var(--danger);"></div>
+                </div>
+                <div class="card-footer" id="wa-actions">
+                    <button id="btn-wa-toggle" class="btn-primary" onclick="toggleWhatsApp()">Start / Reconnect</button>
+                    <button id="btn-wa-logout" class="btn-danger" style="display:none;" onclick="changeAccountPrompt()">Change Account / Re-Scan QR</button>
+                </div>
+            </div>
+
+            <!-- 3. POS PRINTING SUBSYSTEM CARD -->
             <div class="card">
                 <div class="card-header">
                     <div class="card-title">
@@ -323,7 +456,7 @@ namespace BILLIT.WhatsAppConnector.Services
                     <span class="status-pill pill-connected">100% Offline Ready</span>
                 </div>
                 <div class="card-body">
-                    <p style="margin-bottom: 14px;">Silent POS printing runs directly on this machine via Windows Spooler and SumatraPDF. Independent of WhatsApp or internet connectivity.</p>
+                    <p style="margin-bottom: 14px;">Silent POS printing runs directly via Windows Spooler and SumatraPDF. High speed (&lt;150ms), works offline even when internet is down.</p>
                     
                     <div class="data-row">
                         <span class="data-label">Default Printer</span>
@@ -349,51 +482,9 @@ namespace BILLIT.WhatsAppConnector.Services
                     <button class="btn-secondary" onclick="cutPaper()">Cut Paper</button>
                 </div>
             </div>
-
-            <!-- WhatsApp Subsystem Card -->
-            <div class="card">
-                <div class="card-header">
-                    <div class="card-title">
-                        <span class="icon">💬</span>
-                        <span>WhatsApp Engine</span>
-                    </div>
-                    <span class="status-pill" id="wa-pill">Checking...</span>
-                </div>
-                <div class="card-body">
-                    <div class="data-row">
-                        <span class="data-label">Active Mode</span>
-                        <span class="data-value" id="val-wa-mode">-</span>
-                    </div>
-                    <div class="data-row">
-                        <span class="data-label">Linked Number</span>
-                        <span class="data-value" id="val-wa-number">None</span>
-                    </div>
-                    
-                    <div style="margin-top: 14px;">
-                        <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 6px;">Change Mode:</label>
-                        <select id="mode-select" onchange="changeMode(this.value)" style="width: 100%;">
-                            <option value="Disabled">Disabled (Printing Only - Zero Overhead)</option>
-                            <option value="LocalBridge">Local Bridge (Baileys / Scan QR)</option>
-                            <option value="CloudApi">Meta WhatsApp Cloud API (Official)</option>
-                        </select>
-                    </div>
-
-                    <div id="qr-container" style="display: none; text-align: center;">
-                        <p style="font-size: 12px; margin-top: 10px; color: var(--warning);">Scan QR Code with WhatsApp (Linked Devices):</p>
-                        <div class="qr-box">
-                            <img id="qr-image" src="" alt="WhatsApp QR Code">
-                        </div>
-                    </div>
-
-                    <div id="wa-error" style="display:none; margin-top: 10px; font-size: 12px; color: var(--danger);"></div>
-                </div>
-                <div class="card-footer">
-                    <button id="btn-wa-toggle" class="btn-primary" onclick="toggleWhatsApp()">Start / Reconnect</button>
-                </div>
-            </div>
         </div>
 
-        <!-- Cloud Hub Status & Recent Logs Card -->
+        <!-- 4. SYSTEM STATUS & RECENT LOGS VIEWER -->
         <div class="card">
             <div class="card-header">
                 <div class="card-title">
@@ -404,11 +495,7 @@ namespace BILLIT.WhatsAppConnector.Services
             </div>
             <div class="card-body">
                 <div class="data-row">
-                    <span class="data-label">Cloud Hub Relay</span>
-                    <span class="data-value" id="val-hub-url">-</span>
-                </div>
-                <div class="data-row">
-                    <span class="data-label">Service Port</span>
+                    <span class="data-label">Service Host Port</span>
                     <span class="data-value" id="val-service-mode">Port 5050 (Active)</span>
                 </div>
                 <div class="data-row">
@@ -440,12 +527,50 @@ namespace BILLIT.WhatsAppConnector.Services
                 if (!res.ok) return;
                 const data = await res.json();
 
-                // Printers
+                // 1. Cloud Hub Status
+                const ch = data.cloudHub;
+                const hubPill = document.getElementById('hub-pill');
+                const errRow = document.getElementById('row-hub-error');
+                const errVal = document.getElementById('val-hub-error');
+                
+                document.getElementById('val-hub-url').innerText = ch.url || 'https://biservices.mytechin.com/hubs/whatsapp-connector';
+                document.getElementById('val-hub-token-status').innerText = ch.hasToken ? '✓ Configured & Active' : 'Not Configured (Standalone)';
+
+                hubPill.className = 'status-pill';
+                if (ch.state === 'Connected') {
+                    hubPill.classList.add('pill-connected');
+                    hubPill.innerText = 'Connected (Cloud Live)';
+                    errRow.style.display = 'none';
+                } else if (ch.state === 'Connecting') {
+                    hubPill.classList.add('pill-pending');
+                    hubPill.innerText = 'Connecting...';
+                    errRow.style.display = 'none';
+                } else if (ch.state === 'Reconnecting') {
+                    hubPill.classList.add('pill-pending');
+                    hubPill.innerText = 'Reconnecting...';
+                    if (ch.lastError) {
+                        errRow.style.display = 'flex';
+                        errVal.innerText = ch.lastError;
+                    }
+                } else if (ch.isConfigured) {
+                    hubPill.classList.add('pill-disconnected');
+                    hubPill.innerText = 'Disconnected';
+                    if (ch.lastError) {
+                        errRow.style.display = 'flex';
+                        errVal.innerText = ch.lastError;
+                    }
+                } else {
+                    hubPill.classList.add('pill-disabled');
+                    hubPill.innerText = 'Local Standalone Mode';
+                    errRow.style.display = 'none';
+                }
+
+                // 2. Printers
                 document.getElementById('val-default-printer').innerText = data.printing.defaultPrinter || 'None';
-                document.getElementById('val-printer-count').innerText = data.printing.printers.length + ' detected';
+                document.getElementById('val-printer-count').innerText = (data.printing.printers ? data.printing.printers.length : 0) + ' detected';
 
                 const select = document.getElementById('printer-select');
-                if (select.children.length === 0) {
+                if (select.children.length === 0 && data.printing.printers) {
                     data.printing.printers.forEach(p => {
                         const opt = document.createElement('option');
                         opt.value = p;
@@ -454,7 +579,7 @@ namespace BILLIT.WhatsAppConnector.Services
                     });
                 }
 
-                // WhatsApp
+                // 3. WhatsApp Status
                 const wa = data.whatsapp;
                 document.getElementById('val-wa-mode').innerText = wa.mode;
                 document.getElementById('val-wa-number').innerText = wa.connectedNumber || 'None';
@@ -463,31 +588,43 @@ namespace BILLIT.WhatsAppConnector.Services
                 const waPill = document.getElementById('wa-pill');
                 waPill.className = 'status-pill';
                 const toggleBtn = document.getElementById('btn-wa-toggle');
+                const logoutBtn = document.getElementById('btn-wa-logout');
 
-                if (wa.mode === 'Disabled' || wa.isDead) {
+                if (wa.mode === 'Disabled') {
                     waPill.classList.add('pill-disabled');
-                    waPill.innerText = 'DEAD / INACTIVE';
-                    toggleBtn.innerText = 'Awaken & Start WhatsApp';
+                    waPill.innerText = 'DISABLED (Printing Only)';
+                    toggleBtn.innerText = 'Enable & Start WhatsApp';
                     toggleBtn.className = 'btn-primary';
                     toggleBtn.onclick = enableWhatsApp;
+                    logoutBtn.style.display = 'none';
                 } else if (wa.state === 'Connected') {
                     waPill.classList.add('pill-connected');
                     waPill.innerText = 'Connected (' + (wa.connectedNumber || 'Ready') + ')';
-                    toggleBtn.innerText = 'Kill / Stop WhatsApp (Dead)';
+                    toggleBtn.innerText = 'Pause WhatsApp';
                     toggleBtn.className = 'btn-secondary';
-                    toggleBtn.onclick = stopWhatsApp;
+                    toggleBtn.onclick = pauseWhatsApp;
+                    logoutBtn.style.display = 'inline-block';
                 } else if (wa.state === 'PendingQr') {
                     waPill.classList.add('pill-pending');
                     waPill.innerText = 'Scan QR Code';
-                    toggleBtn.innerText = 'Kill / Stop WhatsApp (Dead)';
+                    toggleBtn.innerText = 'Pause WhatsApp';
                     toggleBtn.className = 'btn-secondary';
-                    toggleBtn.onclick = stopWhatsApp;
+                    toggleBtn.onclick = pauseWhatsApp;
+                    logoutBtn.style.display = 'none';
+                } else if (wa.state === 'Reconnecting') {
+                    waPill.classList.add('pill-pending');
+                    waPill.innerText = 'Reconnecting...';
+                    toggleBtn.innerText = 'Pause WhatsApp';
+                    toggleBtn.className = 'btn-secondary';
+                    toggleBtn.onclick = pauseWhatsApp;
+                    logoutBtn.style.display = 'inline-block';
                 } else {
                     waPill.classList.add('pill-disconnected');
-                    waPill.innerText = wa.state;
-                    toggleBtn.innerText = 'Kill / Stop WhatsApp (Dead)';
-                    toggleBtn.className = 'btn-secondary';
-                    toggleBtn.onclick = stopWhatsApp;
+                    waPill.innerText = wa.state || 'Disconnected';
+                    toggleBtn.innerText = 'Start WhatsApp';
+                    toggleBtn.className = 'btn-primary';
+                    toggleBtn.onclick = enableWhatsApp;
+                    logoutBtn.style.display = 'none';
                 }
 
                 const qrContainer = document.getElementById('qr-container');
@@ -499,19 +636,46 @@ namespace BILLIT.WhatsAppConnector.Services
                 }
 
                 const errBox = document.getElementById('wa-error');
-                if (wa.errorMessage) {
+                if (wa.errorMessage && wa.state !== 'Connected') {
                     errBox.style.display = 'block';
                     errBox.innerText = wa.errorMessage;
                 } else {
                     errBox.style.display = 'none';
                 }
 
-                // Cloud Hub
-                document.getElementById('val-hub-url').innerText = data.cloudHub.isConfigured ? data.cloudHub.url : 'Local Standalone Mode';
-
                 if (logsVisible) fetchLogs();
             } catch (err) {
                 console.warn('Status poll failed', err);
+            }
+        }
+
+        async function saveCloudHubPairing() {
+            const raw = document.getElementById('input-setup-key').value.trim();
+            if (!raw) {
+                showAlert('Please paste the Setup Key JSON or Connector Token from BILLIT portal.', 'alert-error');
+                return;
+            }
+
+            showAlert('Connecting to BILLIT Cloud Hub...', 'alert-success');
+            try {
+                const res = await fetch('/api/cloudhub/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        HubUrl: "https://biservices.mytechin.com/hubs/whatsapp-connector",
+                        ConnectorToken: raw
+                    })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    showAlert('✓ ' + data.message, 'alert-success');
+                    document.getElementById('input-setup-key').value = '';
+                    await fetchStatus();
+                } else {
+                    showAlert('Pairing failed: ' + data.error, 'alert-error');
+                }
+            } catch (err) {
+                showAlert('Error updating Cloud Hub pairing: ' + err.message, 'alert-error');
             }
         }
 
@@ -588,7 +752,7 @@ namespace BILLIT.WhatsAppConnector.Services
         }
 
         async function enableWhatsApp() {
-            showAlert('Awakening WhatsApp service from dead state...', 'alert-success');
+            showAlert('Starting WhatsApp service...', 'alert-success');
             try {
                 const res = await fetch('/api/whatsapp/start', { method: 'POST' });
                 const d = await res.json();
@@ -599,15 +763,30 @@ namespace BILLIT.WhatsAppConnector.Services
             }
         }
 
-        async function stopWhatsApp() {
-            showAlert('Terminating WhatsApp bridge and returning to dead state...', 'alert-success');
+        async function pauseWhatsApp() {
+            showAlert('Pausing WhatsApp service...', 'alert-success');
             try {
-                const res = await fetch('/api/whatsapp/stop', { method: 'POST' });
+                const res = await fetch('/api/whatsapp/disconnect', { method: 'POST' });
                 const d = await res.json();
-                showAlert('✓ ' + (d.message || 'WhatsApp stopped'), 'alert-success');
+                showAlert('✓ ' + (d.message || 'WhatsApp paused'), 'alert-success');
                 await fetchStatus();
             } catch (err) {
-                showAlert('Failed to stop WhatsApp: ' + err.message, 'alert-error');
+                showAlert('Failed to pause WhatsApp: ' + err.message, 'alert-error');
+            }
+        }
+
+        async function changeAccountPrompt() {
+            const confirmed = confirm('Are you sure you want to change your WhatsApp account?\n\nThis will safely unlink the current phone number and display a fresh QR code so you can link a new device.');
+            if (!confirmed) return;
+
+            showAlert('Unlinking current WhatsApp account and preparing new QR code...', 'alert-success');
+            try {
+                const res = await fetch('/api/whatsapp/logout', { method: 'POST' });
+                const d = await res.json();
+                showAlert('✓ ' + (d.message || 'Logged out successfully. Please scan new QR code.'), 'alert-success');
+                await fetchStatus();
+            } catch (err) {
+                showAlert('Error unlinking WhatsApp account: ' + err.message, 'alert-error');
             }
         }
 
@@ -634,7 +813,7 @@ namespace BILLIT.WhatsAppConnector.Services
             box.className = className;
             box.innerText = msg;
             box.style.display = 'block';
-            setTimeout(() => { box.style.display = 'none'; }, 5000);
+            setTimeout(() => { box.style.display = 'none'; }, 6000);
         }
 
         fetchStatus();

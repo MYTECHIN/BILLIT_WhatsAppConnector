@@ -21,6 +21,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
         Task<WhatsAppStatus> GetStatusAsync();
         Task StartAsync();
         Task DisconnectAsync();
+        Task LogoutAsync();
         Task<(bool Success, string? MessageId, string? Error)> SendTextAsync(long messageLogId, string to, string message);
         Task<(bool Success, string? MessageId, string? Error)> SendDocumentAsync(long messageLogId, string to, string caption, byte[] fileBytes, string fileName);
 

@@ -94,6 +94,8 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             return NotifyStatusChangedAsync();
         }
 
+        public Task LogoutAsync() => DisconnectAsync();
+
         public async Task<(bool Success, string? MessageId, string? Error)> SendTextAsync(long messageLogId, string to, string message)
         {
             if (State != "Connected" || string.IsNullOrWhiteSpace(_config.CloudApiPhoneNumberId))
