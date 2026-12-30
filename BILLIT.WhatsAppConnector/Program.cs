@@ -87,6 +87,7 @@ try
     // DI Registrations
     builder.Services.AddSingleton(config);
     builder.Services.AddSingleton<IPrinterService, PrinterService>();
+    builder.Services.AddSingleton<PrintedJobStore>();
 
     builder.Services.AddSingleton<DisabledWhatsAppService>();
     builder.Services.AddSingleton<BaileysBridgeWhatsAppService>();
@@ -100,51 +101,38 @@ try
     {
         options.AddPolicy("BillitOrigins", policy =>
         {
-            policy.SetIsOriginAllowed(origin =>
-            {
-                if (string.IsNullOrWhiteSpace(origin)) return false;
-                try
-                {
-                    var uri = new Uri(origin);
-                    // Development: Angular UI at localhost:4200, local control panel at :5050, or any local loopback port
-                    if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-                        uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-
-                    // Production: bistore.online, *.bistore.online, mytechin.com, *.mytechin.com
-                    if (uri.Host.Equals("bistore.online", StringComparison.OrdinalIgnoreCase) ||
-                        uri.Host.EndsWith(".bistore.online", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-
-                    if (uri.Host.Equals("mytechin.com", StringComparison.OrdinalIgnoreCase) ||
-                        uri.Host.EndsWith(".mytechin.com", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-
-                    return false;
-                }
-                catch
-                {
-                    return false;
-                }
-            })
+            policy.SetIsOriginAllowed(IsBillitOrigin)
             .AllowAnyMethod()
             .AllowAnyHeader()
             .AllowCredentials();
         });
-
-        options.AddPolicy("AllowAll", policy => policy
-            .AllowAnyOrigin()
-            .AllowAnyMethod()
-            .AllowAnyHeader());
     });
 
     var app = builder.Build();
+
+    // CORS only stops a web page READING a reply; the request itself still runs. So any page open
+    // in the counter PC's browser could open the cash drawer or unlink WhatsApp with a plain POST.
+    // Refuse those here. Requests with no Origin (local programs, typing the address) are allowed.
+    app.Use(async (context, next) =>
+    {
+        var host = context.Request.Host.Host;
+        var localHost = host is "localhost" or "127.0.0.1" or "[::1]"; // blocks DNS rebinding
+
+        var origin = context.Request.Headers.Origin.ToString();
+        var changesSomething = !HttpMethods.IsGet(context.Request.Method)
+            && !HttpMethods.IsHead(context.Request.Method)
+            && !HttpMethods.IsOptions(context.Request.Method);
+
+        if (!localHost || (changesSomething && origin.Length > 0 && !IsBillitOrigin(origin)))
+        {
+            Log.Warning("Refused {Method} {Path} from origin '{Origin}' host '{Host}'",
+                context.Request.Method, context.Request.Path, origin, host);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        await next();
+    });
 
     app.UseCors("BillitOrigins");
 
@@ -180,6 +168,7 @@ try
                 Url = cfg.HubUrl,
                 HasToken = !string.IsNullOrWhiteSpace(cfg.ConnectorToken),
                 State = CloudHubRelay.CurrentState,
+                IsConnected = string.Equals(CloudHubRelay.CurrentState, "Connected", StringComparison.OrdinalIgnoreCase),
                 LastError = CloudHubRelay.LastError
             }
         });
@@ -306,7 +295,7 @@ try
     });
 
     // ---------------- CLOUD HUB PAIRING ENDPOINT ----------------
-    app.MapPost("/api/cloudhub/config", (CloudHubConfigRequest req, ConnectorConfig cfg) =>
+    app.MapPost("/api/cloudhub/config", async (CloudHubConfigRequest req, ConnectorConfig cfg, WhatsAppCoordinator coordinator, IWhatsAppService wa) =>
     {
         string? hubUrl = req.HubUrl;
         string? token = req.ConnectorToken;
@@ -337,9 +326,30 @@ try
 
         cfg.HubUrl = hubUrl.Trim();
         cfg.ConnectorToken = token.Trim();
-        cfg.Save();
+        // Loopback HTTPS dev servers commonly use an ASP.NET Core dev cert that isn't in LocalSystem's store.
+        cfg.AllowInvalidHubCertificate = Uri.TryCreate(cfg.HubUrl, UriKind.Absolute, out var parsedUri)
+            && parsedUri.IsLoopback
+            && parsedUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase);
+
+        if (cfg.Mode == WhatsAppMode.Disabled && req.AutoStart != false)
+        {
+            await coordinator.SwitchModeAsync(WhatsAppMode.LocalBridge);
+        }
+        else
+        {
+            cfg.Save();
+        }
 
         CloudHubRelay.TriggerReconnect();
+
+        if (req.AutoStart != false && cfg.Mode == WhatsAppMode.LocalBridge)
+        {
+            var current = await wa.GetStatusAsync();
+            if (current.State is "Disconnected" or "Error" or "Expired" or "Disabled")
+            {
+                await wa.StartAsync();
+            }
+        }
 
         Log.Information("Cloud Hub credentials updated. Connecting to {Url}...", cfg.HubUrl);
         return Results.Ok(new { Success = true, Message = "Cloud Hub settings saved. Connecting to server now...", HubUrl = cfg.HubUrl });
@@ -473,6 +483,33 @@ try
         return Results.BadRequest(new { Success = false, Error = error });
     });
 
+    app.MapPost("/api/whatsapp/send-document", async (SendDirectDocumentRequest req, IWhatsAppService wa) =>
+    {
+        if (string.IsNullOrWhiteSpace(req.To) || string.IsNullOrWhiteSpace(req.FileBase64))
+        {
+            return Results.BadRequest(new { Success = false, Error = "'To' and 'FileBase64' are required." });
+        }
+
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(req.FileBase64);
+        }
+        catch (FormatException ex)
+        {
+            return Results.BadRequest(new { Success = false, Error = "Invalid FileBase64: " + ex.Message });
+        }
+
+        var fileName = string.IsNullOrWhiteSpace(req.FileName) ? "Document.pdf" : req.FileName.Trim();
+        var logId = DateTime.UtcNow.Ticks;
+        var (success, messageId, error) = await wa.SendDocumentAsync(logId, req.To, req.Caption ?? "", bytes, fileName);
+        if (success)
+        {
+            return Results.Ok(new { Success = true, MessageId = messageId });
+        }
+        return Results.BadRequest(new { Success = false, Error = error });
+    });
+
     await app.RunAsync();
 }
 catch (Exception ex)
@@ -483,6 +520,19 @@ catch (Exception ex)
 finally
 {
     Log.CloseAndFlush();
+}
+
+// Where BILLIT itself is served from: any local port (development, this control panel) and our domains.
+static bool IsBillitOrigin(string origin)
+{
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+
+    return uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.Equals("bistore.online", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.EndsWith(".bistore.online", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.Equals("mytechin.com", StringComparison.OrdinalIgnoreCase)
+        || uri.Host.EndsWith(".mytechin.com", StringComparison.OrdinalIgnoreCase);
 }
 
 // ---------------- DTO Request Models ----------------
@@ -513,8 +563,17 @@ public class SendDirectMessageRequest
     public string Message { get; set; } = "";
 }
 
+public class SendDirectDocumentRequest
+{
+    public string To { get; set; } = "";
+    public string Caption { get; set; } = "";
+    public string FileName { get; set; } = "Invoice.pdf";
+    public string FileBase64 { get; set; } = "";
+}
+
 public class CloudHubConfigRequest
 {
     public string HubUrl { get; set; } = "";
     public string ConnectorToken { get; set; } = "";
+    public bool? AutoStart { get; set; } = true;
 }

@@ -13,7 +13,11 @@ namespace BILLIT.WhatsAppConnector
 
         public bool IsWhatsAppActive => Mode != WhatsAppMode.Disabled;
 
-        public string HubUrl { get; set; } = "https://biservices.mytechin.com/hubs/whatsapp-connector";
+        //production
+        //public string HubUrl { get; set; } = "https://biservices.mytechin.com/hubs/whatsapp-connector";
+
+        //development
+        public string HubUrl { get; set; } = "https://localhost:7237/hubs/whatsapp-connector";
         public string ConnectorToken { get; set; } = string.Empty;
 
         // Meta WhatsApp Business Cloud API Settings

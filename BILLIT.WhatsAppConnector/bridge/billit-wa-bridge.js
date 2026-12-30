@@ -52,15 +52,20 @@ guardConsoleMethod('warn');
 // console.error already goes to stderr by default in Node — left untouched.
 
 const path = require('path');
-const {
-    makeWASocket,
-    useMultiFileAuthState,
-    DisconnectReason,
-    Browsers,
-    fetchLatestBaileysVersion,
-    makeCacheableSignalKeyStore
-} = require('@whiskeysockets/baileys');
+const util = require('util');
 const pino = require('pino');
+
+let baileysModulePromise = null;
+function getBaileys() {
+    if (!baileysModulePromise) {
+        baileysModulePromise = import('@whiskeysockets/baileys');
+    }
+    return baileysModulePromise;
+}
+
+function logStderr(msg) {
+    process.stderr.write(`[bridge] ${msg}\n`);
+}
 
 // Parse --session-dir argument
 const args = process.argv.slice(2);
@@ -114,18 +119,41 @@ async function startSession() {
             sock = null;
         }
 
+        const baileys = await getBaileys();
+        const makeWASocket = baileys.makeWASocket || baileys.default;
+        const {
+            useMultiFileAuthState,
+            DisconnectReason,
+            Browsers,
+            fetchLatestWaWebVersion,
+            fetchLatestBaileysVersion,
+            makeCacheableSignalKeyStore
+        } = baileys;
+
         const { state, saveCreds } = await useMultiFileAuthState(sessionDir);
 
-        let version;
+        let version = [2, 3000, 1061047659];
         try {
-            const vData = await Promise.race([
-                fetchLatestBaileysVersion(),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('version fetch timeout')), 6000))
+            const webVer = await Promise.race([
+                fetchLatestWaWebVersion(),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('wa-web version timeout')), 6000))
             ]);
-            version = vData.version;
-        } catch {
-            version = [2, 3000, 1017531287]; // Fallback Baileys version
+            if (webVer && Array.isArray(webVer.version) && webVer.isLatest) {
+                version = webVer.version;
+            } else {
+                const bailVer = await Promise.race([
+                    fetchLatestBaileysVersion(),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('baileys version timeout')), 6000))
+                ]);
+                if (bailVer && Array.isArray(bailVer.version)) {
+                    version = bailVer.version;
+                }
+            }
+        } catch (vErr) {
+            logStderr(`Version fetch fallback (${vErr?.message || vErr}), using ${JSON.stringify(version)}`);
         }
+
+        logStderr(`Starting Baileys v7 socket (WA Web ${version.join('.')})`);
 
         sock = makeWASocket({
             version,
@@ -139,6 +167,7 @@ async function startSession() {
             syncFullHistory: false, // Prevents memory bloat & timeouts
             markOnlineOnConnect: false,
             generateHighQualityLinkPreview: false,
+            enableAutoSessionRecreation: true,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
             keepAliveIntervalMs: 25000,
@@ -216,20 +245,59 @@ async function startSession() {
     }
 }
 
+async function resolveTargetJid(to) {
+    let digits = String(to || '').replace(/[^0-9]/g, '');
+    if (digits.startsWith('0') && digits.length === 11) {
+        digits = digits.slice(1);
+    }
+    if (digits.length === 10) {
+        digits = '91' + digits;
+    }
+    if (digits.length < 10 || digits.length > 15) {
+        return { error: `Invalid recipient phone number '${to}'. Expected 10 to 15 digits.` };
+    }
+
+    const fallbackJid = digits + '@s.whatsapp.net';
+    try {
+        if (typeof sock.onWhatsApp === 'function') {
+            const lookup = await sock.onWhatsApp(digits);
+            if (Array.isArray(lookup) && lookup.length > 0) {
+                const entry = lookup[0];
+                if (entry && entry.exists === false) {
+                    return { error: `The number +${digits} is not registered on WhatsApp.` };
+                }
+                if (entry && entry.jid) {
+                    return { jid: entry.jid };
+                }
+            }
+        }
+    } catch (_) {
+        // Transient lookup errors should not block actual message dispatch; fall back to standard JID.
+    }
+
+    return { jid: fallbackJid };
+}
+
 async function sendText(messageLogId, to, message) {
     if (!sock) {
         sendJson({ event: 'send-result', messageLogId, success: false, error: 'Socket not initialized' });
         return;
     }
 
-    // Ensure `to` is in correct jid format (e.g. 9198989898@s.whatsapp.net)
-    const jid = to.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
+    const target = await resolveTargetJid(to);
+    if (target.error) {
+        sendJson({ event: 'send-result', messageLogId, success: false, error: target.error });
+        return;
+    }
 
     try {
-        const msg = await sock.sendMessage(jid, { text: message });
-        sendJson({ event: 'send-result', messageLogId, success: true, messageId: msg.key.id });
+        const msg = await sock.sendMessage(target.jid, { text: message });
+        sendJson({ event: 'send-result', messageLogId, success: true, messageId: msg?.key?.id || null });
     } catch (err) {
-        sendJson({ event: 'send-result', messageLogId, success: false, error: err.message });
+        const code = err?.output?.statusCode || err?.statusCode || '';
+        const errDetail = err?.output?.payload?.message || err?.message || String(err);
+        logStderr(`sendText error (logId=${messageLogId}, jid=${target.jid}, code=${code}): ${errDetail} data=${util.inspect(err?.data, { depth: 2 })}`);
+        sendJson({ event: 'send-result', messageLogId, success: false, error: errDetail });
     }
 }
 
@@ -239,19 +307,26 @@ async function sendDocument(messageLogId, to, caption, fileBase64, fileName) {
         return;
     }
 
-    const jid = to.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
+    const target = await resolveTargetJid(to);
+    if (target.error) {
+        sendJson({ event: 'send-result', messageLogId, success: false, error: target.error });
+        return;
+    }
 
     try {
         const buffer = Buffer.from(fileBase64, 'base64');
-        const msg = await sock.sendMessage(jid, {
+        const msg = await sock.sendMessage(target.jid, {
             document: buffer,
             mimetype: 'application/pdf',
-            fileName: fileName,
-            caption: caption
+            fileName: fileName || 'Invoice.pdf',
+            ...(caption ? { caption } : {})
         });
-        sendJson({ event: 'send-result', messageLogId, success: true, messageId: msg.key.id });
+        sendJson({ event: 'send-result', messageLogId, success: true, messageId: msg?.key?.id || null });
     } catch (err) {
-        sendJson({ event: 'send-result', messageLogId, success: false, error: err.message });
+        const code = err?.output?.statusCode || err?.statusCode || '';
+        const errDetail = err?.output?.payload?.message || err?.message || String(err);
+        logStderr(`sendDocument error (logId=${messageLogId}, jid=${target.jid}, code=${code}): ${errDetail} data=${util.inspect(err?.data, { depth: 2 })}`);
+        sendJson({ event: 'send-result', messageLogId, success: false, error: errDetail });
     }
 }
 

@@ -5,7 +5,7 @@
   "main": "billit-wa-bridge.js",
   "type": "commonjs",
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.5",
+    "@whiskeysockets/baileys": "^7.3.1",
     "pino": "^9.0.0",
     "qrcode": "^1.5.3"
   }

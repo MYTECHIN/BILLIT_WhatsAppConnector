@@ -19,6 +19,10 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
         private static readonly TimeSpan AutoRestartWindow = TimeSpan.FromMinutes(10);
         private readonly Queue<DateTime> _autoRestartTimestamps = new();
 
+        // True once we ask the bridge to stop, so its exit is not treated as a crash.
+        private volatile bool _stopRequested;
+        private readonly SemaphoreSlim _writeLock = new(1, 1);
+
         public WhatsAppMode Mode => WhatsAppMode.LocalBridge;
         public string State { get; private set; } = "Disconnected";
         public string? ConnectedNumber { get; private set; }
@@ -52,12 +56,18 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             return File.Exists(Path.Combine(_sessionDir, "creds.json"));
         }
 
-        public async Task StartAsync()
+        public Task StartAsync()
+        {
+            lock (_autoRestartTimestamps) _autoRestartTimestamps.Clear(); // asked for by a person: fresh allowance
+            _stopRequested = false;
+            return LaunchBridgeAsync();
+        }
+
+        private async Task LaunchBridgeAsync()
         {
             await _processLock.WaitAsync();
             try
             {
-                _autoRestartTimestamps.Clear();
                 ErrorMessage = null;
 
                 if (_bridgeProcess is { HasExited: false })
@@ -109,13 +119,15 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
                     }
                 };
 
-                _bridgeProcess.Exited += async (_, _) =>
+                var launched = _bridgeProcess;
+                launched.Exited += async (_, _) =>
                 {
                     _logger.LogWarning("Baileys bridge process exited.");
                     State = "Disconnected";
                     ConnectedNumber = null;
                     QrCodeBase64 = null;
                     await NotifyStatusChangedAsync();
+                    if (!_stopRequested && ReferenceEquals(launched, _bridgeProcess)) HandleAutoRestart();
                 };
 
                 try
@@ -148,6 +160,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
 
         public async Task DisconnectAsync()
         {
+            _stopRequested = true;
             await _processLock.WaitAsync();
             try
             {
@@ -211,11 +224,37 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             await StartAsync();
         }
 
+        private async Task<string?> EnsureConnectedForSendAsync(TimeSpan maxWait)
+        {
+            var deadline = DateTime.UtcNow + maxWait;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (State == "Connected" && _bridgeProcess is { HasExited: false })
+                    return null;
+
+                // Wait briefly when Baileys is mid-handshake or recovering from a transient 428/515 reconnect.
+                if (State is "Starting" or "Reconnecting" && _bridgeProcess is { HasExited: false })
+                {
+                    await Task.Delay(250);
+                    continue;
+                }
+
+                break;
+            }
+
+            if (State == "Connected" && _bridgeProcess is { HasExited: false })
+                return null;
+
+            return $"WhatsApp is not connected (current state: {State}).";
+        }
+
         public async Task<(bool Success, string? MessageId, string? Error)> SendTextAsync(long messageLogId, string to, string message)
         {
-            if (State != "Connected" || _bridgeProcess is not { HasExited: false })
+            var notReady = await EnsureConnectedForSendAsync(TimeSpan.FromSeconds(10));
+            if (notReady != null)
             {
-                return (false, null, $"WhatsApp is not connected (current state: {State}).");
+                _logger.LogWarning("SendText {LogId} to {To} aborted: {Error}", messageLogId, to, notReady);
+                return (false, null, notReady);
             }
 
             var tcs = new TaskCompletionSource<(bool, string?, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -228,7 +267,10 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                 cts.Token.Register(() => tcs.TrySetResult((false, null, "Timed out waiting for WhatsApp bridge response.")));
 
-                return await tcs.Task;
+                var result = await tcs.Task;
+                _logger.LogInformation("WhatsApp SendText {LogId} to {To}: Success={Success}, MsgId={MsgId}, Error={Error}",
+                    messageLogId, to, result.Item1, result.Item2, result.Item3);
+                return result;
             }
             catch (Exception ex)
             {
@@ -243,9 +285,11 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
 
         public async Task<(bool Success, string? MessageId, string? Error)> SendDocumentAsync(long messageLogId, string to, string caption, byte[] fileBytes, string fileName)
         {
-            if (State != "Connected" || _bridgeProcess is not { HasExited: false })
+            var notReady = await EnsureConnectedForSendAsync(TimeSpan.FromSeconds(10));
+            if (notReady != null)
             {
-                return (false, null, $"WhatsApp is not connected (current state: {State}).");
+                _logger.LogWarning("SendDocument {LogId} ({File}) to {To} aborted: {Error}", messageLogId, fileName, to, notReady);
+                return (false, null, notReady);
             }
 
             var tcs = new TaskCompletionSource<(bool, string?, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -266,7 +310,10 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 cts.Token.Register(() => tcs.TrySetResult((false, null, "Timed out waiting for document transmission.")));
 
-                return await tcs.Task;
+                var result = await tcs.Task;
+                _logger.LogInformation("WhatsApp SendDocument {LogId} ({File}) to {To}: Success={Success}, MsgId={MsgId}, Error={Error}",
+                    messageLogId, fileName, to, result.Item1, result.Item2, result.Item3);
+                return result;
             }
             catch (Exception ex)
             {
@@ -287,8 +334,16 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             }
 
             var json = JsonSerializer.Serialize(payload);
-            await _bridgeProcess.StandardInput.WriteLineAsync(json);
-            await _bridgeProcess.StandardInput.FlushAsync();
+            await _writeLock.WaitAsync();
+            try
+            {
+                await _bridgeProcess.StandardInput.WriteLineAsync(json);
+                await _bridgeProcess.StandardInput.FlushAsync();
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
         }
 
         private async Task OnBridgeMessageAsync(string? line)
@@ -330,7 +385,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
                         ConnectedNumber = doc.RootElement.GetProperty("number").GetString();
                         QrCodeBase64 = null;
                         ErrorMessage = null;
-                        _autoRestartTimestamps.Clear();
+                        lock (_autoRestartTimestamps) _autoRestartTimestamps.Clear();
                         await NotifyStatusChangedAsync();
                         break;
 
@@ -402,31 +457,45 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
             }
         }
 
+        /// <summary>Restarts a crashed bridge, at most a few times so a broken install does not loop.</summary>
         private void HandleAutoRestart()
         {
-            while (_autoRestartTimestamps.Count > 0 && DateTime.UtcNow - _autoRestartTimestamps.Peek() > AutoRestartWindow)
+            int attempt;
+            lock (_autoRestartTimestamps)
             {
-                _autoRestartTimestamps.Dequeue();
+                while (_autoRestartTimestamps.Count > 0 && DateTime.UtcNow - _autoRestartTimestamps.Peek() > AutoRestartWindow)
+                {
+                    _autoRestartTimestamps.Dequeue();
+                }
+
+                if (_autoRestartTimestamps.Count >= MaxAutoRestartsInWindow)
+                {
+                    attempt = 0;
+                }
+                else
+                {
+                    _autoRestartTimestamps.Enqueue(DateTime.UtcNow);
+                    attempt = _autoRestartTimestamps.Count;
+                }
             }
 
-            if (_autoRestartTimestamps.Count >= MaxAutoRestartsInWindow)
+            if (attempt == 0)
             {
-                _logger.LogWarning("Session expired {Count} times in last {Window} mins. Auto-restart stopped.",
-                    _autoRestartTimestamps.Count, AutoRestartWindow.TotalMinutes);
-                ErrorMessage = "Session expired repeatedly. Please click Reconnect from settings.";
-                State = "Disconnected";
+                _logger.LogWarning("WhatsApp bridge crashed {Max} times in {Window} mins. Auto-restart stopped.",
+                    MaxAutoRestartsInWindow, AutoRestartWindow.TotalMinutes);
+                ErrorMessage = "WhatsApp stopped unexpectedly several times. Please click Reconnect from settings.";
+                State = "Error";
                 _ = NotifyStatusChangedAsync();
+                return;
             }
-            else
+
+            _logger.LogWarning("WhatsApp bridge stopped unexpectedly. Restart attempt {Attempt}/{Max} in 5s.",
+                attempt, MaxAutoRestartsInWindow);
+            _ = Task.Run(async () =>
             {
-                _autoRestartTimestamps.Enqueue(DateTime.UtcNow);
-                _logger.LogInformation("Session expired. Auto-restart attempt {Attempt}/{Max}.", _autoRestartTimestamps.Count, MaxAutoRestartsInWindow);
-                _ = Task.Run(async () =>
-                {
-                    await DisconnectAsync();
-                    await StartAsync();
-                });
-            }
+                await Task.Delay(TimeSpan.FromSeconds(5));
+                if (!_stopRequested) await LaunchBridgeAsync();
+            });
         }
 
         private async Task NotifyStatusChangedAsync()
@@ -444,6 +513,7 @@ namespace BILLIT.WhatsAppConnector.Services.WhatsApp
 
         public void Dispose()
         {
+            _stopRequested = true;
             try
             {
                 if (_bridgeProcess is { HasExited: false })
