@@ -529,13 +529,13 @@ namespace BILLIT.WhatsAppConnector.Services
         }
 
         /// <summary>
-        /// SAFETY GUARD: AllowInvalidHubCertificate only ever takes effect for a loopback HubUrl
+        /// SAFETY GUARD: AllowInvalidHubCertificate only ever takes effect in Development, for a loopback HubUrl
         /// (localhost/127.0.0.1/::1). A misconfigured production install pointing at a real hosted
         /// domain will always get full certificate validation, regardless of this setting.
         /// </summary>
         private bool ShouldBypassCertificateValidation()
         {
-            if (!_config.AllowInvalidHubCertificate) return false;
+            if (!AgentEnvironment.IsDevelopment || !_config.AllowInvalidHubCertificate) return false;
 
             if (!Uri.TryCreate(_config.HubUrl, UriKind.Absolute, out var uri)) return false;
 

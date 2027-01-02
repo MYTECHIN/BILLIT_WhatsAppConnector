@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableDelayedExpansion
-title BILLIT Device Agent - Single-Click Installer
+title BILLIT Device Agent - Developer Install
 
 :: -------------------------------------------------------------
 :: 1. Self-Elevation Check (Run as Administrator automatically)
@@ -15,10 +15,11 @@ if %errorlevel% neq 0 (
 cd /d "%~dp0"
 
 echo ====================================================================
-echo             BILLIT DEVICE AGENT - 1-CLICK INSTALLER
+echo             BILLIT DEVICE AGENT - DEVELOPER INSTALL
 echo ====================================================================
 echo.
-echo Production Backend: https://biservices.mytechin.com
+echo For testing the service on a developer PC. Shops get artifacts\BILLIT-Agent-Setup.exe instead
+echo (build it with installer\Build-Installer.ps1).
 echo.
 
 :: -------------------------------------------------------------
@@ -27,12 +28,12 @@ echo.
 set "EXE_PATH="
 if exist "%~dp0BILLIT_WhatsAppConnector.exe" (
     set "EXE_PATH=%~dp0BILLIT_WhatsAppConnector.exe"
-) else if exist "%~dp0bin\Debug\net8.0\BILLIT_WhatsAppConnector.exe" (
-    set "EXE_PATH=%~dp0bin\Debug\net8.0\BILLIT_WhatsAppConnector.exe"
-) else if exist "%~dp0bin\Release\net8.0\publish\BILLIT_WhatsAppConnector.exe" (
-    set "EXE_PATH=%~dp0bin\Release\net8.0\publish\BILLIT_WhatsAppConnector.exe"
-) else if exist "%~dp0bin\Release\net8.0\BILLIT_WhatsAppConnector.exe" (
-    set "EXE_PATH=%~dp0bin\Release\net8.0\BILLIT_WhatsAppConnector.exe"
+) else if exist "%~dp0bin\Debug\net10.0\BILLIT_WhatsAppConnector.exe" (
+    set "EXE_PATH=%~dp0bin\Debug\net10.0\BILLIT_WhatsAppConnector.exe"
+) else if exist "%~dp0bin\Release\net10.0\publish\BILLIT_WhatsAppConnector.exe" (
+    set "EXE_PATH=%~dp0bin\Release\net10.0\publish\BILLIT_WhatsAppConnector.exe"
+) else if exist "%~dp0bin\Release\net10.0\BILLIT_WhatsAppConnector.exe" (
+    set "EXE_PATH=%~dp0bin\Release\net10.0\BILLIT_WhatsAppConnector.exe"
 )
 
 if "%EXE_PATH%"=="" (
@@ -66,44 +67,16 @@ if %errorlevel% equ 0 (
 echo.
 
 :: -------------------------------------------------------------
-:: 4. Ensure ProgramData folder and production configuration exist
+:: 4. Install and start the Windows Service
 :: -------------------------------------------------------------
-set "DATADIR=C:\ProgramData\BILLIT\WhatsAppConnector"
-if not exist "%DATADIR%" mkdir "%DATADIR%"
-
-if not exist "%DATADIR%\connector.config.json" (
-    if exist "%~dp0connector.config.json" (
-        copy /y "%~dp0connector.config.json" "%DATADIR%\connector.config.json" >nul
-        echo [OK] Seeded configuration from local folder to %DATADIR%
-    ) else (
-        (
-            echo {
-            echo   "Mode": "LocalBridge",
-            echo   "HubUrl": "https://biservices.mytechin.com/hubs/whatsapp-connector",
-            echo   "ConnectorToken": "",
-            echo   "NodeExecutablePath": null,
-            echo   "AllowInvalidHubCertificate": false
-            echo }
-        ) > "%DATADIR%\connector.config.json"
-        echo [OK] Created production default configuration in %DATADIR%
-    )
+"%EXE_PATH%" --install
+if errorlevel 1 (
+    echo.
+    echo [ERROR] The service was not installed correctly. See the message above.
+    pause
+    exit /b 1
 )
 
-:: -------------------------------------------------------------
-:: 5. Install and Start Windows Service
-:: -------------------------------------------------------------
-echo Installing Windows Service (BILLIT_DeviceAgent)...
-"%EXE_PATH%" --install
-
-echo.
-echo ====================================================================
-echo        INSTALLATION COMPLETE! SERVICE IS NOW RUNNING 24/7
-echo ====================================================================
-echo.
-echo Control Panel: http://localhost:5050/
-echo Production Hub: https://biservices.mytechin.com/hubs/whatsapp-connector
-echo.
-echo Opening Control Panel in your browser...
 start http://localhost:5050/
 echo.
 pause

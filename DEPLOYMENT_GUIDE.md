@@ -264,28 +264,18 @@ Before rolling out connectors to shops, ensure the following are running on your
 
 Follow this exact checklist when setting up a new retail shop:
 
-### Step 1: Copy Deployment Folder to Shop PC
-Place the compiled connector folder on the shop computer (e.g. `C:\BILLIT_Agent\` or `C:\Program Files\BILLIT\DeviceAgent\`).
-Verify folder contents:
-- `BILLIT_WhatsAppConnector.exe`
-- `tools\SumatraPDF.exe`
-- `bridge\billit-wa-bridge.js` and `bridge\node_modules\`
-- `appsettings.json`
+### Step 1: Run the setup
+Run `BILLIT-Agent-Setup-<version>.exe` on the shop PC and accept the administrator prompt. It contains .NET, Node.js and the PDF printing tool.
 
-### Step 2: Install as Windows Service
-Open **Command Prompt (Run as Administrator)** and execute:
-```cmd
-cd C:\BILLIT_Agent\
-BILLIT_WhatsAppConnector.exe --install
-```
-This registers the service to start automatically on Windows boot and configures automatic restart recovery on failure.
+### Step 2: Check the service
+The setup installs the program in `C:\Program Files\BILLIT\Device Agent`, starts the service with automatic restart, and opens the control panel. If the service could not start, the setup says so and names the log folder.
 
 ### Step 3: Pair Shop with Cloud Server
 1. On the shop PC, open a browser and go to:
    `http://localhost:5050/`
 2. You will see the **BILLIT Device Agent Control Panel**.
 3. In BILLIT Web Portal, open **WhatsApp Settings** -> click **Generate Connector Setup Key**.
-4. Copy the setup key JSON and paste it into the Control Panel (or run `BILLIT_WhatsAppConnector.exe --setup`).
+4. Copy the setup key JSON and paste it into the Control Panel (or run `BILLIT_WhatsAppConnector.exe --setup` as administrator, then restart the service).
 5. Click **Save & Connect**.
 6. The status badge will change to **Connected**!
 
@@ -293,7 +283,8 @@ This registers the service to start automatically on Windows boot and configures
 1. On `http://localhost:5050/`, check that the shop's thermal receipt printer (e.g. Epson, TVS, Canon, Xprinter) is listed under **Installed Printers**.
 2. Click **Print Test Page** -> verify the receipt prints and cuts cleanly.
 3. Click **Open Drawer** -> verify the cash drawer pops open.
-4. If WhatsApp is enabled, scan the displayed QR code with the shop owner's mobile phone.
+4. In BILLIT itself, print one receipt. If the browser asks whether the site may access devices on the local network, choose **Allow**.
+5. If WhatsApp is enabled, scan the displayed QR code with the shop owner's mobile phone.
 
 ### Step 5: Ready for Operations!
 Billing and invoice printing will now work seamlessly both from the cloud portal and locally!

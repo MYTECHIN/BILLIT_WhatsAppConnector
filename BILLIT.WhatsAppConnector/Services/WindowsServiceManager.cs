@@ -1,5 +1,6 @@
 using System.Diagnostics;
-using BILLIT.WhatsAppConnector.Services.WhatsApp;
+using System.Runtime.Versioning;
+using System.ServiceProcess;
 
 namespace BILLIT.WhatsAppConnector.Services
 {
@@ -9,162 +10,180 @@ namespace BILLIT.WhatsAppConnector.Services
         public const string DisplayName = "BILLIT Device Agent";
         public const string Description = "Provides silent POS thermal receipt printing and optional WhatsApp messaging for BILLIT POS.";
 
-        public static async Task HandleCommandAsync(string command)
+        public static string Version { get; } =
+            typeof(WindowsServiceManager).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
+        /// <summary>Runs a service command and returns the process exit code: 0 worked, anything else did not.</summary>
+        public static async Task<int> HandleCommandAsync(string command)
         {
-            if (!OperatingSystem.IsWindows() && (command.StartsWith("--install") || command.StartsWith("--uninstall") || command.StartsWith("--start") || command.StartsWith("--stop") || command.StartsWith("--status")))
+            if (command is "--help" or "-h")
+            {
+                PrintHelp();
+                return 0;
+            }
+
+            if (!OperatingSystem.IsWindows())
             {
                 Console.WriteLine("Error: Windows Service management commands are only supported on Windows.");
-                return;
+                return 1;
             }
 
-            var exePath = Process.GetCurrentProcess().MainModule?.FileName
-                ?? Path.Combine(AppContext.BaseDirectory, "BILLIT_WhatsAppConnector.exe");
+            if (command == "--status") return await RunAsync("sc.exe", "query", ServiceName);
 
-            switch (command.ToLowerInvariant())
+            if (!Environment.IsPrivilegedProcess)
             {
-                case "--install":
-                    await InstallServiceAsync(exePath);
-                    break;
-                case "--uninstall":
-                    await UninstallServiceAsync();
-                    break;
-                case "--start":
-                    await RunScAsync($"start \"{ServiceName}\"");
-                    break;
-                case "--stop":
-                    await RunScAsync($"stop \"{ServiceName}\"");
-                    break;
-                case "--status":
-                    await RunScAsync($"query \"{ServiceName}\"");
-                    break;
-                default:
-                    PrintHelp();
-                    break;
+                Console.WriteLine("Error: run this command as administrator.");
+                return 5;
             }
-        }
 
-        private static async Task InstallServiceAsync(string exePath)
-        {
-            Console.WriteLine($"Installing '{DisplayName}' as a Windows Service...");
-
-            // Pre-seed ProgramData configuration directory and file
             try
             {
-                var dataDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                    "BILLIT",
-                    "WhatsAppConnector");
-                Directory.CreateDirectory(dataDir);
-                var targetConfig = Path.Combine(dataDir, "connector.config.json");
-                if (!File.Exists(targetConfig))
+                switch (command)
                 {
-                    var sourceConfig = Path.Combine(AppContext.BaseDirectory, "connector.config.json");
-                    if (File.Exists(sourceConfig))
-                    {
-                        File.Copy(sourceConfig, targetConfig, overwrite: false);
-                    }
-                    else
-                    {
-                        var defaultCfg = new ConnectorConfig
-                        {
-                            Mode = WhatsAppMode.LocalBridge,
-                            HubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector"
-                        };
-                        defaultCfg.Save();
-                    }
+                    case "--install":
+                        return await InstallServiceAsync(Environment.ProcessPath!);
+                    case "--uninstall":
+                        StopService();
+                        await RemoveOldFirewallRuleAsync();
+                        return IsInstalled() ? await RunAsync("sc.exe", "delete", ServiceName) : 0;
+                    case "--start":
+                        StartService();
+                        return 0;
+                    default: // --stop
+                        StopService();
+                        return 0;
                 }
-            }
-            catch { }
-
-            // Stop and delete existing service if already installed
-            try
-            {
-                await RunScAsync($"stop \"{ServiceName}\"");
-                await RunScAsync($"delete \"{ServiceName}\"");
-                await Task.Delay(1000);
-            }
-            catch { }
-
-            var binPath = $"\"{exePath}\"";
-            var createCmd = $"create \"{ServiceName}\" binPath= \"{binPath}\" start= auto DisplayName= \"{DisplayName}\"";
-            await RunScAsync(createCmd);
-
-            var descCmd = $"description \"{ServiceName}\" \"{Description}\"";
-            await RunScAsync(descCmd);
-
-            // Configure automatic recovery (restart service on failure after 5s, 10s, 20s)
-            var failCmd = $"failure \"{ServiceName}\" reset= 86400 actions= restart/5000/restart/10000/restart/20000";
-            await RunScAsync(failCmd);
-
-            // Add Windows Firewall rule for port 5050
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "netsh.exe",
-                    Arguments = "advfirewall firewall add rule name=\"BILLIT Device Agent\" dir=in action=allow protocol=TCP localport=5050",
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var p = Process.Start(psi);
-                p?.WaitForExit(3000);
-            }
-            catch { }
-
-            Console.WriteLine("Starting service...");
-            await RunScAsync($"start \"{ServiceName}\"");
-
-            Console.WriteLine("\n✓ Installation complete! The service will now run automatically on Windows boot.");
-            Console.WriteLine("✓ Control panel is accessible at: http://localhost:5050/");
-
-            // Automatically open dashboard in default browser
-            try
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "http://localhost:5050/",
-                    UseShellExecute = true
-                });
-            }
-            catch { }
-        }
-
-        private static async Task UninstallServiceAsync()
-        {
-            Console.WriteLine($"Uninstalling '{DisplayName}'...");
-            await RunScAsync($"stop \"{ServiceName}\"");
-            await RunScAsync($"delete \"{ServiceName}\"");
-            Console.WriteLine("✓ Service uninstalled successfully.");
-        }
-
-        private static async Task RunScAsync(string arguments)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "sc.exe",
-                    Arguments = arguments,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-
-                using var proc = Process.Start(psi);
-                if (proc == null) return;
-
-                var stdout = await proc.StandardOutput.ReadToEndAsync();
-                var stderr = await proc.StandardError.ReadToEndAsync();
-                await proc.WaitForExitAsync();
-
-                if (!string.IsNullOrWhiteSpace(stdout)) Console.WriteLine(stdout.Trim());
-                if (!string.IsNullOrWhiteSpace(stderr)) Console.WriteLine(stderr.Trim());
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Error executing sc.exe: {ex.Message}");
+                Console.WriteLine($"Error: {ex.Message}{(ex.InnerException is { } inner ? " " + inner.Message : "")}");
+                return 1;
             }
+        }
+
+        [SupportedOSPlatform("windows")]
+        private static async Task<int> InstallServiceAsync(string exePath)
+        {
+            Console.WriteLine($"Installing '{DisplayName}' {Version} as a Windows Service...");
+
+            StopService();
+
+            // Before the first start, so settings and the WhatsApp login are never readable by other users.
+            if (!await LockDownDataDirectoryAsync())
+            {
+                Console.WriteLine($"Error: could not secure {AppPaths.DataDirectory}.");
+                return 1;
+            }
+
+            // An existing service is updated in place: deleting and recreating it fails while
+            // another program (such as the Services window) still has it open.
+            // The path is quoted so that Windows cannot mistake "C:\Program" for the program.
+            var verb = IsInstalled() ? "config" : "create";
+            var code = await RunAsync("sc.exe", verb, ServiceName,
+                "binPath=", $"\"{exePath}\"", "start=", "auto", "obj=", "LocalSystem", "DisplayName=", DisplayName);
+            if (code != 0) return code;
+
+            await RunAsync("sc.exe", "description", ServiceName, Description);
+            await RunAsync("sc.exe", "failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/20000");
+            await RemoveOldFirewallRuleAsync();
+
+            StartService();
+
+            var port = ConnectorConfig.Load().Port;
+            if (!await IsAnsweringAsync(port))
+            {
+                Console.WriteLine($"Error: the service started but does not answer on port {port}. Logs: {AppPaths.LogsDirectory}");
+                return 1;
+            }
+
+            Console.WriteLine("\n✓ Installation complete. The agent starts automatically with Windows.");
+            Console.WriteLine($"✓ Control panel: http://localhost:{port}/");
+            return 0;
+        }
+
+        /// <summary>Leaves only SYSTEM and Administrators with access to the data folder and everything in it.</summary>
+        private static async Task<bool> LockDownDataDirectoryAsync()
+        {
+            const string system = "*S-1-5-18", administrators = "*S-1-5-32-544"; // same on every Windows language
+            var dir = AppPaths.DataDirectory;
+
+            // Ownership first: whoever owns a file can always give themselves access again.
+            // The reset then removes any permission somebody added by hand.
+            return await RunAsync("icacls.exe", dir, "/setowner", administrators, "/T", "/Q") == 0
+                && await RunAsync("icacls.exe", dir, "/reset", "/T", "/Q") == 0
+                && await RunAsync("icacls.exe", dir, "/inheritance:r", "/grant:r",
+                    $"{system}:(OI)(CI)F", $"{administrators}:(OI)(CI)F", "/Q") == 0;
+        }
+
+        /// <summary>
+        /// Earlier versions opened port 5050 to the network. The agent only listens on this PC, and cloud
+        /// jobs arrive over an outgoing connection, so no opening is needed.
+        /// </summary>
+        private static Task<int> RemoveOldFirewallRuleAsync() =>
+            RunAsync("netsh.exe", "advfirewall", "firewall", "delete", "rule", $"name={DisplayName}");
+
+        [SupportedOSPlatform("windows")]
+        private static bool IsInstalled() =>
+            ServiceController.GetServices().Any(s => s.ServiceName.Equals(ServiceName, StringComparison.OrdinalIgnoreCase));
+
+        [SupportedOSPlatform("windows")]
+        private static void StopService()
+        {
+            if (!IsInstalled()) return;
+            using var service = new ServiceController(ServiceName);
+            if (service.Status == ServiceControllerStatus.Stopped) return;
+            if (service.Status != ServiceControllerStatus.StopPending) service.Stop();
+            service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(45));
+            Console.WriteLine("Service stopped.");
+        }
+
+        [SupportedOSPlatform("windows")]
+        private static void StartService()
+        {
+            using var service = new ServiceController(ServiceName);
+            if (service.Status == ServiceControllerStatus.Running) return;
+            if (service.Status != ServiceControllerStatus.StartPending) service.Start();
+            service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(45));
+            Console.WriteLine("Service started.");
+        }
+
+        private static async Task<bool> IsAnsweringAsync(int port)
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+            for (var attempt = 0; attempt < 20; attempt++)
+            {
+                try
+                {
+                    using var response = await http.GetAsync($"http://localhost:{port}/api/health");
+                    if (response.IsSuccessStatusCode) return true;
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { }
+                await Task.Delay(1000);
+            }
+            return false;
+        }
+
+        private static async Task<int> RunAsync(string fileName, params string[] arguments)
+        {
+            var psi = new ProcessStartInfo
+            {
+                // Full path, so a same-named program in the current folder is never run as administrator.
+                FileName = Path.Combine(Environment.SystemDirectory, fileName),
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            foreach (var argument in arguments) psi.ArgumentList.Add(argument);
+
+            using var process = Process.Start(psi)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+
+            foreach (var text in new[] { await stdout, await stderr })
+                if (!string.IsNullOrWhiteSpace(text)) Console.WriteLine(text.Trim());
+            return process.ExitCode;
         }
 
         public static void PrintHelp()

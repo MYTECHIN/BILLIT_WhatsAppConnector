@@ -354,7 +354,7 @@ namespace BILLIT.WhatsAppConnector.Services
             </div>
             <div class="badge badge-live">
                 <div class="badge-pulse"></div>
-                Agent Live: Port 5050
+                <span id="val-env">Agent Live</span>
             </div>
         </header>
 
@@ -365,16 +365,16 @@ namespace BILLIT.WhatsAppConnector.Services
             <div class="card-header">
                 <div class="card-title">
                     <span class="icon">☁️</span>
-                    <span>Production Cloud Hub Connection</span>
+                    <span>Cloud Hub Connection</span>
                 </div>
                 <span class="status-pill" id="hub-pill">Checking...</span>
             </div>
             <div class="card-body">
-                <p style="margin-bottom: 12px;">Connects this cashier terminal to the central BILLIT Production Server (<strong>https://biservices.mytechin.com</strong>) for remote invoice printing and automated WhatsApp billing notifications.</p>
+                <p style="margin-bottom: 12px;">Connects this cashier terminal to the BILLIT server for remote invoice printing and automated WhatsApp billing notifications.</p>
 
                 <div class="data-row">
-                    <span class="data-label">Production Hub URL</span>
-                    <span class="data-value" id="val-hub-url">https://biservices.mytechin.com/hubs/whatsapp-connector</span>
+                    <span class="data-label">Hub URL</span>
+                    <span class="data-value" id="val-hub-url">-</span>
                 </div>
                 <div class="data-row">
                     <span class="data-label">Shop Machine Token</span>
@@ -500,7 +500,7 @@ namespace BILLIT.WhatsAppConnector.Services
                 </div>
                 <div class="data-row">
                     <span class="data-label">Allowed Client Frontends</span>
-                    <span class="data-value" style="font-size: 11px; color: var(--success);">Dev: localhost | Prod: bistore.online, *.mytechin.com</span>
+                    <span class="data-value" style="font-size: 11px; color: var(--success);">bistore.online, mytechin.com (HTTPS)</span>
                 </div>
                 <div class="data-row">
                     <span class="data-label">Printing Direct API</span>
@@ -527,13 +527,15 @@ namespace BILLIT.WhatsAppConnector.Services
                 if (!res.ok) return;
                 const data = await res.json();
 
+                document.getElementById('val-env').innerText = data.environment + ' · v' + data.version;
+
                 // 1. Cloud Hub Status
                 const ch = data.cloudHub;
                 const hubPill = document.getElementById('hub-pill');
                 const errRow = document.getElementById('row-hub-error');
                 const errVal = document.getElementById('val-hub-error');
                 
-                document.getElementById('val-hub-url').innerText = ch.url || 'https://biservices.mytechin.com/hubs/whatsapp-connector';
+                document.getElementById('val-hub-url').innerText = ch.url || '-';
                 document.getElementById('val-hub-token-status').innerText = ch.hasToken ? '✓ Configured & Active' : 'Not Configured (Standalone)';
 
                 hubPill.className = 'status-pill';
@@ -580,7 +582,7 @@ namespace BILLIT.WhatsAppConnector.Services
                 }
 
                 // 3. WhatsApp Status
-                const wa = data.whatsapp;
+                const wa = data.whatsApp;
                 document.getElementById('val-wa-mode').innerText = wa.mode;
                 document.getElementById('val-wa-number').innerText = wa.connectedNumber || 'None';
                 document.getElementById('mode-select').value = wa.mode;
@@ -662,7 +664,6 @@ namespace BILLIT.WhatsAppConnector.Services
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        HubUrl: "https://biservices.mytechin.com/hubs/whatsapp-connector",
                         ConnectorToken: raw
                     })
                 });

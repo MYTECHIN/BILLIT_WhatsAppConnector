@@ -13,14 +13,13 @@ if (args.Length > 0)
     var firstArg = args[0].ToLowerInvariant();
     if (firstArg is "--install" or "--uninstall" or "--start" or "--stop" or "--status" or "--help" or "-h")
     {
-        await WindowsServiceManager.HandleCommandAsync(firstArg);
-        return;
+        return await WindowsServiceManager.HandleCommandAsync(firstArg);
     }
 
     if (firstArg is "--setup")
     {
         await ConnectorConfig.RunInteractiveSetupAsync();
-        return;
+        return 0;
     }
 }
 
@@ -57,7 +56,7 @@ TaskScheduler.UnobservedTaskException += (_, e) =>
 
 try
 {
-    Log.Information("Starting BILLIT Device Agent Host...");
+    Log.Information("Starting BILLIT Device Agent {Version} ({Environment})...", WindowsServiceManager.Version, AgentEnvironment.Name);
     Log.Information("Data Directory: {DataDir}", AppPaths.DataDirectory);
     Log.Information("Config File: {ConfigFile}", AppPaths.ConfigFilePath);
 
@@ -77,7 +76,7 @@ try
         builder.Host.UseWindowsService();
         builder.Services.AddWindowsService(options =>
         {
-            options.ServiceName = WindowsServiceManager.DisplayName;
+            options.ServiceName = WindowsServiceManager.ServiceName;
         });
     }
 
@@ -101,7 +100,7 @@ try
     {
         options.AddPolicy("BillitOrigins", policy =>
         {
-            policy.SetIsOriginAllowed(IsBillitOrigin)
+            policy.SetIsOriginAllowed(origin => AgentEnvironment.IsAllowedOrigin(origin, config.Port))
             .AllowAnyMethod()
             .AllowAnyHeader()
             .AllowCredentials();
@@ -123,7 +122,7 @@ try
             && !HttpMethods.IsHead(context.Request.Method)
             && !HttpMethods.IsOptions(context.Request.Method);
 
-        if (!localHost || (changesSomething && origin.Length > 0 && !IsBillitOrigin(origin)))
+        if (!localHost || (changesSomething && origin.Length > 0 && !AgentEnvironment.IsAllowedOrigin(origin, config.Port)))
         {
             Log.Warning("Refused {Method} {Path} from origin '{Origin}' host '{Host}'",
                 context.Request.Method, context.Request.Path, origin, host);
@@ -148,6 +147,8 @@ try
         return Results.Ok(new
         {
             Status = "Healthy",
+            Environment = AgentEnvironment.Name,
+            Version = WindowsServiceManager.Version,
             Printing = new
             {
                 DefaultPrinter = printerService.GetDefaultPrinterName(),
@@ -179,7 +180,7 @@ try
     {
         try
         {
-            var todayLog = Path.Combine(AppPaths.LogsDirectory, $"agent-{DateTime.UtcNow:yyyyMMdd}.log");
+            var todayLog = Path.Combine(AppPaths.LogsDirectory, $"agent-{DateTime.Now:yyyyMMdd}.log");
             if (!File.Exists(todayLog))
             {
                 var files = new DirectoryInfo(AppPaths.LogsDirectory).GetFiles("agent-*.log");
@@ -316,7 +317,7 @@ try
 
         if (string.IsNullOrWhiteSpace(hubUrl))
         {
-            hubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector";
+            hubUrl = AgentEnvironment.DefaultHubUrl;
         }
 
         if (string.IsNullOrWhiteSpace(token))
@@ -324,20 +325,26 @@ try
             return Results.BadRequest(new { Success = false, Error = "ConnectorToken is required. Please paste your shop setup key or token." });
         }
 
+        if (AgentEnvironment.HubUrlProblem(hubUrl.Trim()) is { } problem)
+        {
+            return Results.BadRequest(new { Success = false, Error = problem });
+        }
+
         cfg.HubUrl = hubUrl.Trim();
         cfg.ConnectorToken = token.Trim();
         // Loopback HTTPS dev servers commonly use an ASP.NET Core dev cert that isn't in LocalSystem's store.
-        cfg.AllowInvalidHubCertificate = Uri.TryCreate(cfg.HubUrl, UriKind.Absolute, out var parsedUri)
+        cfg.AllowInvalidHubCertificate = AgentEnvironment.IsDevelopment && Uri.TryCreate(cfg.HubUrl, UriKind.Absolute, out var parsedUri)
             && parsedUri.IsLoopback
             && parsedUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase);
+
+        if (!cfg.Save())
+        {
+            return Results.Json(new { Success = false, Error = "The settings could not be saved on this PC. See the log for details." }, statusCode: 500);
+        }
 
         if (cfg.Mode == WhatsAppMode.Disabled && req.AutoStart != false)
         {
             await coordinator.SwitchModeAsync(WhatsAppMode.LocalBridge);
-        }
-        else
-        {
-            cfg.Save();
         }
 
         CloudHubRelay.TriggerReconnect();
@@ -511,6 +518,7 @@ try
     });
 
     await app.RunAsync();
+    return 0;
 }
 catch (Exception ex)
 {
@@ -520,19 +528,6 @@ catch (Exception ex)
 finally
 {
     Log.CloseAndFlush();
-}
-
-// Where BILLIT itself is served from: any local port (development, this control panel) and our domains.
-static bool IsBillitOrigin(string origin)
-{
-    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
-
-    return uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.Equals("bistore.online", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.EndsWith(".bistore.online", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.Equals("mytechin.com", StringComparison.OrdinalIgnoreCase)
-        || uri.Host.EndsWith(".mytechin.com", StringComparison.OrdinalIgnoreCase);
 }
 
 // ---------------- DTO Request Models ----------------

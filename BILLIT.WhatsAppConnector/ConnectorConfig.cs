@@ -1,8 +1,8 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BILLIT.WhatsAppConnector.Services;
 using BILLIT.WhatsAppConnector.Services.WhatsApp;
+using Serilog;
 
 namespace BILLIT.WhatsAppConnector
 {
@@ -11,13 +11,10 @@ namespace BILLIT.WhatsAppConnector
         [JsonConverter(typeof(JsonStringEnumConverter))]
         public WhatsAppMode Mode { get; set; } = WhatsAppMode.Disabled;
 
+        [JsonIgnore]
         public bool IsWhatsAppActive => Mode != WhatsAppMode.Disabled;
 
-        //production
-        //public string HubUrl { get; set; } = "https://biservices.mytechin.com/hubs/whatsapp-connector";
-
-        //development
-        public string HubUrl { get; set; } = "https://localhost:7237/hubs/whatsapp-connector";
+        public string HubUrl { get; set; } = AgentEnvironment.DefaultHubUrl;
         public string ConnectorToken { get; set; } = string.Empty;
 
         // Meta WhatsApp Business Cloud API Settings
@@ -32,8 +29,8 @@ namespace BILLIT.WhatsAppConnector
 
         /// <summary>
         /// When true, skips TLS certificate validation for the Cloud Hub connection.
-        /// SAFETY: this is only ever honored when HubUrl points at localhost/127.0.0.1 (see
-        /// CloudHubRelay.BuildHttpMessageHandler). It exists to unblock local development against
+        /// SAFETY: this is only ever honored in Development and when HubUrl points at localhost/127.0.0.1 (see
+        /// CloudHubRelay.ShouldBypassCertificateValidation). It exists to unblock local development against
         /// an untrusted ASP.NET Core dev certificate when the connector runs as LocalSystem (which does
         /// not trust the interactive user's per-user dev cert store). It is never honored for a
         /// non-loopback HubUrl, so it cannot silently weaken a production connection.
@@ -48,23 +45,37 @@ namespace BILLIT.WhatsAppConnector
             return File.Exists(ConfigFilePath);
         }
 
-        public void Save()
+        private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+        private static readonly JsonSerializerOptions ReadOptions = new()
+        {
+            PropertyNameCaseInsensitive = true,
+            ReadCommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true
+        };
+        private static readonly object SaveLock = new();
+
+        /// <summary>Writes the settings with the secrets encrypted. Returns false when that failed.</summary>
+        public bool Save()
         {
             try
             {
-                var dir = Path.GetDirectoryName(ConfigFilePath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
+                var onDisk = (ConnectorConfig)MemberwiseClone();
+                onDisk.ConnectorToken = SecretProtector.Protect(ConnectorToken) ?? "";
+                onDisk.CloudApiAccessToken = SecretProtector.Protect(CloudApiAccessToken);
 
-                var options = new JsonSerializerOptions { WriteIndented = true };
-                var json = JsonSerializer.Serialize(this, options);
-                File.WriteAllText(ConfigFilePath, json);
+                lock (SaveLock)
+                {
+                    // Write beside the file, then swap, so a power cut cannot leave half a file behind.
+                    var temp = ConfigFilePath + ".tmp";
+                    File.WriteAllText(temp, JsonSerializer.Serialize(onDisk, WriteOptions));
+                    File.Move(temp, ConfigFilePath, overwrite: true);
+                }
+                return true;
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Config] Failed to save configuration: {ex.Message}");
+                Log.Error(ex, "Could not save settings to {Path}", ConfigFilePath);
+                return false;
             }
         }
 
@@ -72,41 +83,50 @@ namespace BILLIT.WhatsAppConnector
         {
             if (!Exists())
             {
-                var newCfg = new ConnectorConfig
+                var created = new ConnectorConfig
                 {
                     Mode = WhatsAppMode.LocalBridge,
-                    HubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector"
+                    AllowInvalidHubCertificate = AgentEnvironment.IsDevelopment
                 };
-                newCfg.Save();
-                return newCfg;
+                created.Save();
+                return created;
             }
 
+            ConnectorConfig config;
             try
             {
-                var json = File.ReadAllText(ConfigFilePath);
-                var config = JsonSerializer.Deserialize<ConnectorConfig>(json, new JsonSerializerOptions
-                {
-                    PropertyNameCaseInsensitive = true,
-                    ReadCommentHandling = JsonCommentHandling.Skip,
-                    AllowTrailingCommas = true
-                });
-
-                if (config != null)
-                {
-                    if (string.IsNullOrWhiteSpace(config.HubUrl))
-                    {
-                        config.HubUrl = "https://biservices.mytechin.com/hubs/whatsapp-connector";
-                    }
-                    return config;
-                }
-
-                return new ConnectorConfig { Mode = WhatsAppMode.LocalBridge };
+                config = JsonSerializer.Deserialize<ConnectorConfig>(File.ReadAllText(ConfigFilePath), ReadOptions)
+                    ?? throw new JsonException("The file is empty.");
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Config] Error reading {ConfigFilePath}: {ex.Message}. Using defaults.");
+                Log.Error(ex, "Could not read {Path}. Using defaults; the old file is kept as .invalid", ConfigFilePath);
+                try { File.Copy(ConfigFilePath, ConfigFilePath + ".invalid", overwrite: true); } catch { }
                 return new ConnectorConfig { Mode = WhatsAppMode.LocalBridge };
             }
+
+            // Files from older versions hold the secrets in plain text; encrypt them now.
+            var hasPlainSecrets =
+                (!string.IsNullOrEmpty(config.ConnectorToken) && !SecretProtector.IsProtected(config.ConnectorToken))
+                || (!string.IsNullOrEmpty(config.CloudApiAccessToken) && !SecretProtector.IsProtected(config.CloudApiAccessToken));
+
+            var token = SecretProtector.Unprotect(config.ConnectorToken);
+            if (token is null) Log.Warning("The pairing token was saved on another PC and cannot be used. Pair this PC again.");
+            config.ConnectorToken = token ?? "";
+            config.CloudApiAccessToken = SecretProtector.Unprotect(config.CloudApiAccessToken);
+
+            if (string.IsNullOrWhiteSpace(config.HubUrl)) config.HubUrl = AgentEnvironment.DefaultHubUrl;
+            if (hasPlainSecrets && OperatingSystem.IsWindows()) config.Save();
+
+            // Not saved: the file stays as it was until this PC is paired again.
+            if (AgentEnvironment.HubUrlProblem(config.HubUrl) is { } problem)
+            {
+                Log.Warning("Ignoring saved server {Url}: {Problem} Pair this PC again.", config.HubUrl, problem);
+                config.HubUrl = AgentEnvironment.DefaultHubUrl;
+                config.ConnectorToken = "";
+            }
+
+            return config;
         }
 
         public static (string? HubUrl, string? Token) TryParseSetupKey(string input)
@@ -189,42 +209,27 @@ namespace BILLIT.WhatsAppConnector
             Console.Write("\nPaste Setup Key JSON or press Enter to input manually: ");
             var input = Console.ReadLine()?.Trim();
 
-            string hubUrl = "";
-            string token = "";
-
-            if (!string.IsNullOrWhiteSpace(input) && input.StartsWith("{"))
-            {
-                try
-                {
-                    using var doc = JsonDocument.Parse(input);
-                    var root = doc.RootElement;
-                    if (root.TryGetProperty("data", out var data))
-                    {
-                        token = data.TryGetProperty("connectorToken", out var t) ? t.GetString() ?? "" : "";
-                        hubUrl = data.TryGetProperty("hubUrl", out var h) ? h.GetString() ?? "" : "";
-                    }
-                    else
-                    {
-                        token = root.TryGetProperty("connectorToken", out var t) ? t.GetString() ?? "" : "";
-                        hubUrl = root.TryGetProperty("hubUrl", out var h) ? h.GetString() ?? "" : "";
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"  Warning: could not parse JSON: {ex.Message}");
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(hubUrl))
-            {
-                Console.Write("Enter Hub URL (e.g. https://yourdomain.com/hubs/whatsapp-connector): ");
-                hubUrl = Console.ReadLine()?.Trim() ?? "";
-            }
+            var (parsedHub, parsedToken) = TryParseSetupKey(input ?? "");
+            var hubUrl = parsedHub ?? "";
+            var token = parsedToken ?? "";
 
             if (string.IsNullOrWhiteSpace(token))
             {
                 Console.Write("Enter Connector Token: ");
                 token = Console.ReadLine()?.Trim() ?? "";
+            }
+
+            if (string.IsNullOrWhiteSpace(hubUrl))
+            {
+                Console.Write($"Enter Hub URL [Default {AgentEnvironment.DefaultHubUrl}]: ");
+                hubUrl = Console.ReadLine()?.Trim() ?? "";
+                if (hubUrl.Length == 0) hubUrl = AgentEnvironment.DefaultHubUrl;
+            }
+
+            if (AgentEnvironment.HubUrlProblem(hubUrl) is { } problem)
+            {
+                Console.WriteLine($"\n  ERROR: {problem}");
+                return;
             }
 
             if (!string.IsNullOrWhiteSpace(hubUrl) && !string.IsNullOrWhiteSpace(token))
@@ -233,10 +238,15 @@ namespace BILLIT.WhatsAppConnector
                 cfg.HubUrl = hubUrl;
                 cfg.ConnectorToken = token;
                 cfg.Mode = WhatsAppMode.LocalBridge;
-                cfg.Save();
+                if (!cfg.Save())
+                {
+                    Console.WriteLine($"\n  ERROR: Could not write {ConfigFilePath}. Run this as administrator.");
+                    return;
+                }
 
                 Console.WriteLine("\n  ✓ Pairing configuration saved successfully!");
                 Console.WriteLine($"  ✓ Config file: {ConfigFilePath}");
+                Console.WriteLine("  Restart the service to use it (--stop, then --start).");
             }
             else
             {

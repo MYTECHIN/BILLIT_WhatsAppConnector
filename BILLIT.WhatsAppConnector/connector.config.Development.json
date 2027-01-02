@@ -1,0 +1,7 @@
+{
+  "Mode": "LocalBridge",
+  "HubUrl": "https://localhost:7237/hubs/whatsapp-connector",
+  "ConnectorToken": "",
+  "NodeExecutablePath": null,
+  "AllowInvalidHubCertificate": true
+}

@@ -10,11 +10,21 @@ namespace BILLIT.WhatsAppConnector.Services
 
         static AppPaths()
         {
-            // Determine writable data directory (ProgramData for Windows Service, or BaseDirectory for portable/dev)
-            string candidateDataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "BILLIT",
-                "WhatsAppConnector");
+            // Shops: ProgramData, shared by the service and administrators.
+            // Development: the developer's own profile, so dev settings and the dev WhatsApp login
+            // never mix with an agent installed on the same PC.
+            // BILLIT_DATA_DIR overrides both (used for testing a release build without installing it).
+            string candidateDataDir = Environment.GetEnvironmentVariable("BILLIT_DATA_DIR") is { Length: > 0 } custom
+                ? custom
+                : AgentEnvironment.IsDevelopment
+                    ? Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "BILLIT",
+                        "WhatsAppConnector-Dev")
+                    : Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                        "BILLIT",
+                        "WhatsAppConnector");
 
             try
             {
@@ -28,7 +38,7 @@ namespace BILLIT.WhatsAppConnector.Services
             }
 
             // Check if local dev/portable config exists
-            string localConfig = Path.Combine(AppContext.BaseDirectory, "connector.config.json");
+            string localConfig = Path.Combine(AppContext.BaseDirectory, AgentEnvironment.ConfigTemplateName);
             string prodConfig = Path.Combine(_dataDir, "connector.config.json");
 
             if (File.Exists(localConfig) && !File.Exists(prodConfig))
@@ -97,15 +107,16 @@ namespace BILLIT.WhatsAppConnector.Services
 
         public static string ResolveNodeExecutablePath(string? configuredPath = null)
         {
-            // Explicit configuration always wins — required for shop PCs where Node.js isn't
-            // installed at one of the hardcoded fallback locations below, and for Windows Service
-            // execution where PATH may differ from the interactive user's PATH.
+            // The installer ships its own Node.js in Program Files. It wins over everything else, so an
+            // installed service never runs a node.exe from a folder that ordinary users can change.
+            var bundled = Path.Combine(AppContext.BaseDirectory, "tools", "node", "node.exe");
+            if (File.Exists(bundled)) return bundled;
+
             if (!string.IsNullOrWhiteSpace(configuredPath) && File.Exists(configuredPath))
                 return configuredPath;
 
             var searchList = new[]
             {
-                Path.Combine(AppContext.BaseDirectory, "tools", "node", "node.exe"),
                 Path.Combine(AppContext.BaseDirectory, "bridge", "node.exe"),
                 @"C:\nvm4w\nodejs\node.exe",
                 @"C:\Program Files\nodejs\node.exe",
